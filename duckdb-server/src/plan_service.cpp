@@ -3,26 +3,36 @@
 #include <arrow/api.h>
 #include <arrow/flight/server.h>
 
+#include <utility>
+
+#include "execute_substrait.hpp"
+
 namespace offload {
 
 namespace flight = arrow::flight;
 
+namespace {
+// A RecordBatchReader that keeps the source Arrow Table alive for as long as the
+// reader (and thus the Flight stream) needs it.
+struct OwningReader : arrow::RecordBatchReader {
+  std::shared_ptr<arrow::Table> table;
+  arrow::TableBatchReader inner;
+  explicit OwningReader(std::shared_ptr<arrow::Table> t)
+      : table(std::move(t)), inner(*table) {}
+  std::shared_ptr<arrow::Schema> schema() const override { return inner.schema(); }
+  arrow::Status ReadNext(std::shared_ptr<arrow::RecordBatch>* out) override {
+    return inner.ReadNext(out);
+  }
+};
+}  // namespace
+
 arrow::Status PlanService::DoGet(
-    const flight::ServerCallContext&, const flight::Ticket&,
+    const flight::ServerCallContext&, const flight::Ticket& request,
     std::unique_ptr<flight::FlightDataStream>* stream) {
-  // Build a fixed 1-column ("n": int64) batch: [1, 2, 3].
-  arrow::Int64Builder builder;
-  ARROW_RETURN_NOT_OK(builder.AppendValues({1, 2, 3}));
-  std::shared_ptr<arrow::Array> arr;
-  ARROW_RETURN_NOT_OK(builder.Finish(&arr));
-
-  auto schema = arrow::schema({arrow::field("n", arrow::int64())});
-  auto batch = arrow::RecordBatch::Make(schema, arr->length(), {arr});
-
-  // Wrap in an OWNING reader so it outlives the stream.
-  ARROW_ASSIGN_OR_RAISE(auto reader,
-      arrow::RecordBatchReader::Make({batch}, schema));
-  *stream = std::make_unique<flight::RecordBatchStream>(reader);
+  // request.ticket holds the raw Substrait protobuf bytes.
+  ARROW_ASSIGN_OR_RAISE(auto table, ExecuteSubstrait(con_, request.ticket));
+  auto owning = std::make_shared<OwningReader>(table);
+  *stream = std::make_unique<flight::RecordBatchStream>(owning);
   return arrow::Status::OK();
 }
 
