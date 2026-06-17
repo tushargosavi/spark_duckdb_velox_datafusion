@@ -1,0 +1,14 @@
+# C++ / CMake
+duckdb-server/build/
+*.o
+*.so
+*.dylib
+
+# Scala / Maven
+spark-translator/target/
+*.class
+
+# Data / scratch
+*.parquet
+*.duckdb_extension
+scratch/
