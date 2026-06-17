@@ -12,3 +12,6 @@ spark-translator/target/
 *.parquet
 *.duckdb_extension
 scratch/
+
+# Downloaded prebuilt dependencies (libduckdb, etc.)
+third_party/
