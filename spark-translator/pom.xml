@@ -14,9 +14,25 @@
     <scala.version>2.12.20</scala.version>
     <scala.binary.version>2.12</scala.binary.version>
     <arrow.version>19.0.0</arrow.version>
+    <spark.version>3.5.4</spark.version>
+    <substrait.version>0.93.0</substrait.version>
     <!-- JDK 17 module-access flags required by Arrow (Netty/nio) and Spark. -->
     <test.addopens>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED</test.addopens>
   </properties>
+
+  <!-- Spark 3.5's jackson-module-scala (2.15.2) requires jackson-databind < 2.16;
+       Arrow/substrait transitively pull a newer one. Pin all of Jackson to 2.15.2. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>2.15.2</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
@@ -34,6 +50,21 @@
       <artifactId>arrow-memory-netty</artifactId>
       <version>${arrow.version}</version>
       <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.spark</groupId>
+      <artifactId>spark-sql_${scala.binary.version}</artifactId>
+      <version>${spark.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.substrait</groupId>
+      <artifactId>spark35_${scala.binary.version}</artifactId>
+      <version>${substrait.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.substrait</groupId>
+      <artifactId>core</artifactId>
+      <version>${substrait.version}</version>
     </dependency>
     <dependency>
       <groupId>org.scalatest</groupId>
