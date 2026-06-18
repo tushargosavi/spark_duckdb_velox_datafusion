@@ -21,5 +21,5 @@ export PATH="$JAVA_HOME/bin:$PATH"
 export MAVEN_OPTS="--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED"
 
 cd "$(dirname "$0")/../spark-translator"
-exec mvn -q -B compile exec:java \
+exec mvn -q -B compile exec:java -Dexec.mainClass=offload.OffloadQuery \
   -Doffload.dir="$DIR" -Doffload.sql="$SQL" -Doffload.host="$HOST" -Doffload.port="$PORT"
