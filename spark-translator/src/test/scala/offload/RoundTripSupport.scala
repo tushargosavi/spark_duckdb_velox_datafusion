@@ -21,7 +21,9 @@ trait RoundTripSupport extends BeforeAndAfterAll { this: Suite =>
     val exe = Paths.get("..", "duckdb-server", "build", "flight_server").toAbsolutePath.toString
     server = new ProcessBuilder(exe).inheritIO().start()
     Thread.sleep(3000) // server installs/loads substrait on boot
-    spark = SparkSession.builder().master("local[1]").appName(suiteName).getOrCreate()
+    // local[*] uses all cores so the native-Spark baseline is a fair comparison
+    // against DuckDB (which also uses all cores by default).
+    spark = SparkSession.builder().master("local[*]").appName(suiteName).getOrCreate()
   }
 
   override def afterAll(): Unit = {
