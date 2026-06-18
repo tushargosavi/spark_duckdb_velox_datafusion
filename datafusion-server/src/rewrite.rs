@@ -197,9 +197,8 @@ async fn rewrite_read(
         ));
     }
 
-    // All items of one ReadRel live in the same Spark output directory. Compute
-    // the parent directory of the (part) files; if an item is already a folder,
-    // use it directly.
+    // All items of one ReadRel live in the same Spark output directory, listed as
+    // individual `part-*.parquet` file URIs, so register that parent directory.
     let dir = parent_dir(&paths[0]);
 
     let name = format!("offload_scan_{next_id}");

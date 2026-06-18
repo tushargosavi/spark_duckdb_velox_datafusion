@@ -24,15 +24,26 @@ trait RoundTripSupport extends BeforeAndAfterAll { this: Suite =>
 
   override def beforeAll(): Unit = {
     super.beforeAll()
-    servers = engines.map { eng =>
-      val exe = Paths.get(eng.exePath).toAbsolutePath.toString
-      val proc = new ProcessBuilder(exe).inheritIO().start()
-      if (!waitForPort(host, eng.port, 30000)) {
-        proc.destroy()
-        throw new RuntimeException(s"${eng.name} server did not open port ${eng.port} in time")
+    // Track started processes as we go so a boot failure tears down every server
+    // already launched (scalatest skips afterAll when beforeAll throws). Leaking a
+    // server here would keep its port held and silently mask the failure in later
+    // suites whose waitForPort would connect to the stale process.
+    val started = scala.collection.mutable.Map.empty[OffloadEngine, Process]
+    try {
+      engines.foreach { eng =>
+        val exe = Paths.get(eng.exePath).toAbsolutePath.toString
+        val proc = new ProcessBuilder(exe).inheritIO().start()
+        started += (eng -> proc)
+        if (!waitForPort(host, eng.port, 30000)) {
+          throw new RuntimeException(s"${eng.name} server did not open port ${eng.port} in time")
+        }
       }
-      eng -> proc
-    }.toMap
+      servers = started.toMap
+    } catch {
+      case t: Throwable =>
+        started.values.foreach(_.destroy())
+        throw t
+    }
     // local[*] uses all cores so the native-Spark baseline is a fair comparison
     // against engines that also use all cores by default.
     spark = SparkSession.builder().master("local[*]").appName(suiteName).getOrCreate()

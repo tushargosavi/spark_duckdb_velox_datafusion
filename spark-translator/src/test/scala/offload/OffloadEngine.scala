@@ -17,6 +17,10 @@ object OffloadEngine {
     val names = Option(System.getProperty("offload.engines"))
       .map(_.split(",").map(_.trim).filter(_.nonEmpty).toList)
       .getOrElse(Nil)
-    if (names.isEmpty) List(DuckDb, DataFusion) else names.map(all)
+    if (names.isEmpty) List(DuckDb, DataFusion)
+    else names.map { n =>
+      all.getOrElse(n, throw new IllegalArgumentException(
+        s"unknown offload engine '$n'; valid: ${all.keys.toList.sorted.mkString(", ")}"))
+    }
   }
 }
