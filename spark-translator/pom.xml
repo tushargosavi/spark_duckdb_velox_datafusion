@@ -102,7 +102,7 @@
         <artifactId>scalatest-maven-plugin</artifactId>
         <version>2.2.0</version>
         <configuration>
-          <argLine>${test.addopens}</argLine>
+          <argLine>-Xmx6g ${test.addopens}</argLine>
         </configuration>
         <executions>
           <execution>
