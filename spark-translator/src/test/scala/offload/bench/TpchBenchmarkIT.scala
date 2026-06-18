@@ -90,4 +90,69 @@ class TpchBenchmarkIT extends AnyFunSuite with RoundTripSupport {
         |order by revenue desc, o_orderdate
         |limit 10""".stripMargin)
   }
+
+  test("Q5") { // 6-table join
+    bench("Q5",
+      """select n_name, sum(l_extendedprice * (1 - l_discount)) as revenue
+        |from customer, orders, lineitem, supplier, nation, region
+        |where c_custkey = o_custkey and l_orderkey = o_orderkey and l_suppkey = s_suppkey
+        |  and c_nationkey = s_nationkey and s_nationkey = n_nationkey and n_regionkey = r_regionkey
+        |  and r_name = 'ASIA'
+        |  and o_orderdate >= date '1994-01-01' and o_orderdate < date '1995-01-01'
+        |group by n_name
+        |order by revenue desc""".stripMargin)
+  }
+
+  test("Q10") { // 4-table join + limit
+    bench("Q10",
+      """select c_custkey, c_name, sum(l_extendedprice*(1-l_discount)) as revenue,
+        |  c_acctbal, n_name, c_address, c_phone, c_comment
+        |from customer, orders, lineitem, nation
+        |where c_custkey = o_custkey and l_orderkey = o_orderkey
+        |  and o_orderdate >= date '1993-10-01' and o_orderdate < date '1994-01-01'
+        |  and l_returnflag = 'R' and c_nationkey = n_nationkey
+        |group by c_custkey, c_name, c_acctbal, c_phone, n_name, c_address, c_comment
+        |order by revenue desc
+        |limit 20""".stripMargin)
+  }
+
+  test("Q12") { // CASE in aggregate, IN
+    bench("Q12",
+      """select l_shipmode,
+        |  sum(case when o_orderpriority = '1-URGENT' or o_orderpriority = '2-HIGH' then 1 else 0 end) as high_line_count,
+        |  sum(case when o_orderpriority <> '1-URGENT' and o_orderpriority <> '2-HIGH' then 1 else 0 end) as low_line_count
+        |from orders, lineitem
+        |where o_orderkey = l_orderkey and l_shipmode in ('MAIL','SHIP')
+        |  and l_commitdate < l_receiptdate and l_shipdate < l_commitdate
+        |  and l_receiptdate >= date '1994-01-01' and l_receiptdate < date '1995-01-01'
+        |group by l_shipmode
+        |order by l_shipmode""".stripMargin)
+  }
+
+  test("Q14") { // CASE + LIKE + arithmetic
+    bench("Q14",
+      """select 100.00 * sum(case when p_type like 'PROMO%' then l_extendedprice*(1-l_discount) else 0 end) /
+        |  sum(l_extendedprice*(1-l_discount)) as promo_revenue
+        |from lineitem, part
+        |where l_partkey = p_partkey
+        |  and l_shipdate >= date '1995-09-01' and l_shipdate < date '1995-10-01'""".stripMargin)
+  }
+
+  test("Q19") { // complex disjunction of conjunctions, IN, between
+    bench("Q19",
+      """select sum(l_extendedprice * (1 - l_discount)) as revenue
+        |from lineitem, part
+        |where (p_partkey = l_partkey and p_brand = 'Brand#12'
+        |    and p_container in ('SM CASE','SM BOX','SM PACK','SM PKG')
+        |    and l_quantity >= 1 and l_quantity <= 11 and p_size between 1 and 5
+        |    and l_shipmode in ('AIR','AIR REG') and l_shipinstruct = 'DELIVER IN PERSON')
+        |  or (p_partkey = l_partkey and p_brand = 'Brand#23'
+        |    and p_container in ('MED BAG','MED BOX','MED PKG','MED PACK')
+        |    and l_quantity >= 10 and l_quantity <= 20 and p_size between 1 and 10
+        |    and l_shipmode in ('AIR','AIR REG') and l_shipinstruct = 'DELIVER IN PERSON')
+        |  or (p_partkey = l_partkey and p_brand = 'Brand#34'
+        |    and p_container in ('LG CASE','LG BOX','LG PACK','LG PKG')
+        |    and l_quantity >= 20 and l_quantity <= 30 and p_size between 1 and 15
+        |    and l_shipmode in ('AIR','AIR REG') and l_shipinstruct = 'DELIVER IN PERSON')""".stripMargin)
+  }
 }
