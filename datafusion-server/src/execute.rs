@@ -11,8 +11,15 @@ pub async fn execute_substrait(
     ctx: &SessionContext,
     plan_bytes: &[u8],
 ) -> Result<Vec<RecordBatch>> {
-    let plan = Plan::decode(plan_bytes)
+    let mut plan = Plan::decode(plan_bytes)
         .map_err(|e| DataFusionError::Execution(format!("decode substrait plan: {e}")))?;
+
+    // DataFusion's Substrait consumer rejects multi-file `LocalFiles` reads
+    // ("Only single file reads are supported"). Spark writes each parquet
+    // output as a directory of `part-*.parquet` files, so every ReadRel carries
+    // multiple file items. Rewrite each such read into a registered NamedTable
+    // pointing at the parent directory before consuming the plan.
+    crate::rewrite::rewrite_local_files_to_named_tables(ctx, &mut plan).await?;
 
     let logical_plan = from_substrait_plan(&ctx.state(), &plan).await?;
 
