@@ -21,3 +21,15 @@ Building the `duckdb-substrait` extension from source against **DuckDB 1.4.3**
 enough to parse 0.93.0 aggregate plans. The exact plan that segfaulted 1.2.2 now
 returns correct results on 1.4.3. All four operator classes round-trip and match
 Spark. The version-skew risk (#2) is resolved by pinning to the newer pairing.
+
+## TPC-H SF1 query coverage (Milestone 4)
+All three benchmarked queries fully offload and match Spark value-for-value
+(see `benchmark-report.md`):
+
+| Query | Offloaded | Constructs exercised |
+|---|---|---|
+| Q6 | ✅ | filter, decimal arithmetic, date predicates, `sum`, `between` |
+| Q1 | ✅ | group-by, `sum`/`avg`/`count`, arithmetic, `ORDER BY` (`SortRel`) |
+| Q3 | ✅ | 3-table join, group-by, `ORDER BY ... DESC`, `LIMIT` (`FetchRel`) |
+
+No TPC-H coverage gaps observed on the 0.93.0 ↔ 1.4.3 pairing for these queries.
