@@ -80,6 +80,20 @@ bin/offload-query.sh /path/to/my_table.parquet \
 ```
 (`data` is the view name for a single-file/part-dir input.)
 
+## 2b. Run a single TPC-H query (by number)
+
+The 22 official TPC-H queries live in `bench/tpch/qNN.sql`. To run one offloaded
+and check its result manually (after generating data with `bench/gen_tpch.sh`):
+
+```bash
+bin/tpch-query.sh <1-22> [scale-factor]      # default scale-factor = 1
+# e.g.
+bin/tpch-query.sh 7        # Q7 on SF1
+bin/tpch-query.sh 1 10     # Q1 on SF10
+```
+It prints the query text, then the offloaded result and timing. 17 of the 22
+queries offload today; see `docs/superpowers/coverage.md` for the 5 known gaps.
+
 ## 3. What works
 
 Verified end-to-end (Spark → DuckDB) and matching Spark results: table scans,

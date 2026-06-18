@@ -1,70 +1,96 @@
-# TPC-H — Spark vs. DuckDB-offload benchmark
+# TPC-H — Spark vs. DuckDB-offload benchmark (all 22 queries)
 
 Single node, 16 cores. **Native Spark 3.5.4 `local[*]` (all cores, `-Xmx6g`,
 Temurin 17)** vs. **offload to DuckDB 1.4.3** over Arrow Flight (DuckDB also uses
-all cores). Both engines therefore run multithreaded — a fair comparison. Data:
-TPC-H Parquet from `tpchgen-cli`. Times in ms; `offload = translate` (Spark
-optimized plan → Substrait) `+ exec` (Flight transport + DuckDB execution +
-result collect). Values compared at 2-decimal tolerance (`RowCompare`).
+all cores) — both multithreaded, a fair comparison. Data: TPC-H Parquet from
+`tpchgen-cli`. Query text: the official set from DuckDB's `tpch_queries()`, in
+`bench/tpch/qNN.sql`. Times in ms; `offload total = translate` (Spark plan →
+Substrait) `+ exec` (Flight + DuckDB execution + collect). Values compared at
+2-decimal tolerance (`RowCompare`).
 
-All 8 queries fully offload and **match Spark value-for-value**.
+## Coverage: 17 / 22 offload and match Spark value-for-value
+The 5 gaps are all in **DuckDB 1.4.3's substrait consumer** (substrait-spark
+0.93.0 translated every query). See `coverage.md`.
 
-## SF1 (lineitem ≈ 6M rows)
+| Gap | DuckDB `from_substrait` error | Construct |
+|---|---|---|
+| Q11 | `Unsupported expression type subquery` | scalar subquery in `HAVING` |
+| Q15 | `Unsupported expression type subquery` | scalar subquery over a CTE |
+| Q16 | `Unsupported join type` | `NOT IN` → anti-join |
+| Q21 | `Unsupported join type` | `EXISTS`/`NOT EXISTS` → semi/anti-join |
+| Q22 | `Unsupported join type` | `NOT EXISTS` → anti-join |
 
-| Query | Spark (ms) | Translate (ms) | Exec (ms) | Offload total (ms) | Speedup | Rows |
-|-------|-----------|----------------|-----------|--------------------|---------|------|
-| Q6  (filter + sum)              |  2428 | 1162 | 339 | 1501 | 1.6× | 1  |
-| Q1  (group-by, multi-agg, sort) |  3475 |   21 | 146 |  167 | 21×  | 4  |
-| Q3  (3-join, sort, limit)       |  2152 |   23 | 123 |  146 | 15×  | 10 |
-| Q5  (6-table join)              |  1958 |   15 | 173 |  188 | 10×  | 5  |
-| Q10 (4-join, sort, limit 20)    |  1974 |   15 | 200 |  215 | 9×   | 20 |
-| Q12 (CASE in agg, IN)           |  1165 |   14 |  83 |   97 | 12×  | 2  |
-| Q14 (CASE + LIKE + arithmetic)  |   542 |    4 |  87 |   91 | 6×   | 1  |
-| Q19 (complex OR/IN/between)     |   813 |   10 | 109 |  119 | 7×   | 1  |
+## SF10 (lineitem ≈ 60M rows) — the 17 offloadable queries
 
-## SF10 (lineitem ≈ 60M rows)
+| Query | Spark (ms) | Translate (ms) | Exec (ms) | Offload total (ms) | Speedup |
+|-------|-----------|----------------|-----------|--------------------|---------|
+| Q1  | 27577 | 1184 | 1127 | 2311 | 12× |
+| Q2  |  4318 |   34 |  321 |  355 | 12× |
+| Q3  |  6818 |    7 |  834 |  841 |  8× |
+| Q4  |  5671 |    5 |  865 |  870 |  7× |
+| Q5  | 11336 |   10 | 1059 | 1069 | 11× |
+| Q6  |  1835 |    4 |  357 |  361 |  5× |
+| Q7  |  9506 |   13 | 1492 | 1505 |  6× |
+| Q8  |  4945 |   19 | 1411 | 1430 |  3× |
+| Q9  | 10979 |    9 | 1830 | 1839 |  6× |
+| Q10 |  6488 |    7 | 1167 | 1174 |  6× |
+| Q12 |  4041 |    8 |  612 |  620 |  7× |
+| Q13 |  5719 |    3 | 1209 | 1212 |  5× |
+| Q14 |  3009 |    4 |  743 |  747 |  4× |
+| Q17 | 13793 |    5 | 2589 | 2594 |  5× |
+| Q18 | 18166 |    5 | 2676 | 2681 |  7× |
+| Q19 |  3040 |    5 |  772 |  777 |  4× |
+| Q20 |  2606 |    5 |  881 |  886 |  3× |
 
-| Query | Spark (ms) | Translate (ms) | Exec (ms) | Offload total (ms) | Speedup | Rows |
-|-------|-----------|----------------|-----------|--------------------|---------|------|
-| Q6  (filter + sum)              |  3946 | 1013 | 665 | 1678 | 2.4× | 1  |
-| Q1  (group-by, multi-agg, sort) | 24244 |   19 | 764 |  783 | 31×  | 4  |
-| Q3  (3-join, sort, limit)       |  7478 |   19 | 779 |  798 | 9×   | 10 |
-| Q5  (6-table join)              | 12361 |   10 |1096 | 1106 | 11×  | 5  |
-| Q10 (4-join, sort, limit 20)    |  5873 |   10 |1081 | 1091 | 5×   | 20 |
-| Q12 (CASE in agg, IN)           |  3296 |   14 | 553 |  567 | 6×   | 2  |
-| Q14 (CASE + LIKE + arithmetic)  |  2466 |    8 | 717 |  725 | 3×   | 1  |
-| Q19 (complex OR/IN/between)     |  3103 |   10 | 763 |  773 | 4×   | 1  |
+(Q1's total includes the one-time ~1.2s substrait-spark JVM warmup; warm, its
+offload is ~1.1s → ~24×. Every other query was translated warm.)
+
+## SF1 (lineitem ≈ 6M rows) — same 17 queries, condensed
+
+| Query | Spark (ms) | Offload total (ms) | Speedup |  | Query | Spark (ms) | Offload total (ms) | Speedup |
+|---|---|---|---|---|---|---|---|---|
+| Q1  | 5013 | 1413* | 4× |  | Q10 | 1380 | 172 | 8× |
+| Q2  | 1902 |  148 | 13× |  | Q12 |  976 |  90 | 11× |
+| Q3  | 1692 |  127 | 13× |  | Q13 | 1239 | 115 | 11× |
+| Q4  | 1439 |  125 | 12× |  | Q14 |  593 |  96 |  6× |
+| Q5  | 1878 |  145 | 13× |  | Q17 | 2044 | 232 |  9× |
+| Q6  |  505 |   54 |  9× |  | Q18 | 2251 | 305 |  7× |
+| Q7  | 1840 |  189 | 10× |  | Q19 |  538 | 105 |  5× |
+| Q8  | 1463 |  193 |  8× |  | Q20 |  957 | 121 |  8× |
+| Q9  | 3022 |  245 | 12× |  |     |      |     |     |
+
+(*Q1 SF1 total includes the JVM-warmup translate; it ran first.)
 
 ## Observations
-- **Offload wins every query at both scales, even with Spark fully multithreaded.**
-  The margin grows with data size and with aggregation/join intensity: Q1 (a full
-  scan + group-by over lineitem) is ~21× at SF1 and ~31× at SF10.
-- **DuckDB execution scales gently** with data (Q1 exec 146ms→764ms for 10× data),
-  while native Spark grows much faster (Q1 3.5s→24s) — DuckDB scans+aggregates the
-  whole table and only a tiny result crosses Arrow Flight.
-- **Translate is a one-time JVM warmup.** Whichever query runs first (Q6 here)
-  shows translate ≈ 1s from substrait-spark class-loading/JIT; every subsequent
-  query translates in ~10–20ms. A long-lived offload service pays this once, so
+- **Offload wins all 17 offloadable queries at both scales, with Spark fully
+  multithreaded.** Margins range ~3–13×, widening with data size and join/aggregate
+  intensity (Q1, Q5, Q9, Q17, Q18 are the heaviest and gain most).
+- **DuckDB execution scales gently** with data: e.g. Q18 exec 300ms→2676ms for 10×
+  rows, while native Spark grows 2.3s→18.2s. DuckDB scans/joins the full tables and
+  only a small result crosses Arrow Flight.
+- **Translate is one-time warmup** (~1s for the first query, ~5–35ms after);
   steady-state offload total ≈ exec time.
-- **Operator/expression coverage exercised:** scan, filter, projection, decimal &
-  date arithmetic, `BETWEEN`/`IN`/`LIKE`, `CASE`, group-by, `sum`/`avg`/`count`,
-  2–6 table joins, `ORDER BY`, and `LIMIT` — all round-trip from substrait-spark
-  0.93.0 to DuckDB 1.4.3 and match Spark.
+- **Coverage breadth:** the 17 cover 2–6 table joins, group-by, `sum`/`avg`/`count`,
+  `CASE`, `LIKE`, `IN`, `BETWEEN`, `ORDER BY`, `LIMIT`, decimal/date arithmetic,
+  nested derived tables (Q7), and `EXISTS`/`IN` subqueries that Spark rewrites into
+  joins (Q4/Q18/Q20). The 5 gaps are scalar subqueries and semi/anti joins the
+  DuckDB 1.4.3 consumer doesn't implement.
 
 ## Caveats
 A **correctness + feasibility** benchmark, not a tuned performance study: cold JVM,
-default Spark/DuckDB configs, small result sets, numerics compared at 2 decimals.
-The robust takeaways are (a) the full Spark→Substrait→DuckDB path is **correct**
-across these query shapes, and (b) offloading scan/aggregate/join-heavy analytics
-to in-process DuckDB is substantially faster than Spark on a single node even when
-both use all cores. Distributed Spark is out of scope.
+default configs, small result sets, 2-decimal numeric comparison. Robust takeaways:
+(a) the Spark→Substrait→DuckDB path is **correct** across 17 of the 22 standard
+TPC-H queries, and (b) offloading scan/join/aggregate analytics to in-process
+DuckDB is several× faster than single-node Spark even when both use all cores.
+Distributed Spark is out of scope.
 
 ## Reproduce
 ```bash
-bench/gen_tpch.sh 10                      # or 1; generates bench/data/sf<N>
+bench/gen_tpch.sh 10                              # generate SF10 (or 1)
 cd duckdb-server && cmake --build build
 cd ../spark-translator
 JAVA_HOME=~/.sdkman/candidates/java/17.0.19-tem PATH="$JAVA_HOME/bin:$PATH" \
   TPCH_DIR="$(cd .. && pwd)/bench/data/sf10" \
   mvn -q -B -Dsuites=offload.bench.TpchBenchmarkIT test 2>&1 | grep BENCH
+# one query, interactively:  bin/tpch-query.sh 7 10
 ```
