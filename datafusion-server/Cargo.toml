@@ -1,0 +1,17 @@
+[package]
+name = "datafusion-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "datafusion-server"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+prost = "0.14"
+futures = "0.3"
+datafusion = "54.0.0"
+datafusion-substrait = "54.0.0"
+arrow-flight = "58"
+tonic = "0.14"
