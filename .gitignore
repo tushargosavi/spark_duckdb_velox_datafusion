@@ -15,3 +15,6 @@ scratch/
 
 # Downloaded prebuilt dependencies (libduckdb, etc.)
 third_party/
+
+# Generated TPC-H data
+bench/data/

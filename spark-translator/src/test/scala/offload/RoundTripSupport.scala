@@ -44,11 +44,7 @@ trait RoundTripSupport extends BeforeAndAfterAll { this: Suite =>
       }
     val bytes = SubstraitTranslator.toProtoBytes(df)
     val duckRows = FlightSender.sendAndCollectRows(host, port, bytes)
-
-    val sortKey = (r: List[String]) => r.mkString("")
-    val sparkSorted = sparkRows.sortBy(sortKey)
-    val duckSorted = duckRows.sortBy(sortKey)
-    assert(duckSorted == sparkSorted,
-      s"offload mismatch\n  spark=${sparkSorted.take(20)}\n  duck =${duckSorted.take(20)}")
+    assert(RowCompare.equalUnordered(sparkRows, duckRows),
+      "offload mismatch\n" + RowCompare.describe(sparkRows, duckRows))
   }
 }
