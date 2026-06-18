@@ -2,6 +2,7 @@ package offload
 
 import org.apache.arrow.flight.{FlightClient, Location, Ticket}
 import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.vector.{DateDayVector, FieldVector}
 
 /** Sends plan bytes to the DuckDB Flight server and counts the rows returned. */
 object FlightSender {
@@ -42,10 +43,7 @@ object FlightSender {
         val n = root.getRowCount
         var r = 0
         while (r < n) {
-          out += vectors.map { v =>
-            val o = v.getObject(r)
-            if (o == null) "∅" else o.toString
-          }
+          out += vectors.map(v => cellString(v, r))
           r += 1
         }
       }
@@ -55,5 +53,15 @@ object FlightSender {
       client.close()
       allocator.close()
     }
+  }
+
+  /** Stringifies one cell, rendering Arrow date32 vectors as ISO dates so they
+    * match Spark's java.sql.Date.toString (otherwise getObject yields raw epoch
+    * days). */
+  private def cellString(v: FieldVector, r: Int): String = v match {
+    case d: DateDayVector =>
+      if (d.isNull(r)) "∅" else java.time.LocalDate.ofEpochDay(d.get(r).toLong).toString
+    case _ =>
+      val o = v.getObject(r); if (o == null) "∅" else o.toString
   }
 }
