@@ -1,0 +1,22 @@
+package offload
+
+/** A backend offload engine: how to launch its Flight server and where it listens. */
+case class OffloadEngine(name: String, exePath: String, port: Int)
+
+object OffloadEngine {
+  val DuckDb: OffloadEngine =
+    OffloadEngine("duckdb", "../duckdb-server/build/flight_server", 33333)
+  val DataFusion: OffloadEngine =
+    OffloadEngine("datafusion", "../datafusion-server/target/release/datafusion-server", 33334)
+
+  /** Engines under test. Override with -Doffload.engines=duckdb,datafusion (default: both).
+    * A missing or blank value selects all engines; the build forwards an empty default
+    * for the property into the forked test JVM, so blank must mean "all", not "none". */
+  def selected(): Seq[OffloadEngine] = {
+    val all = Map("duckdb" -> DuckDb, "datafusion" -> DataFusion)
+    val names = Option(System.getProperty("offload.engines"))
+      .map(_.split(",").map(_.trim).filter(_.nonEmpty).toList)
+      .getOrElse(Nil)
+    if (names.isEmpty) List(DuckDb, DataFusion) else names.map(all)
+  }
+}

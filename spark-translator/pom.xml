@@ -16,6 +16,10 @@
     <arrow.version>19.0.0</arrow.version>
     <spark.version>3.5.4</spark.version>
     <substrait.version>0.93.0</substrait.version>
+    <!-- Offload engines under test; overridable on the CLI with -Doffload.engines=duckdb,datafusion.
+         Forwarded into the forked test JVM via argLine below (scalatest-maven-plugin forks a
+         separate JVM that does not inherit Maven CLI -D properties). Empty = harness default (all). -->
+    <offload.engines></offload.engines>
     <!-- JDK 17 module-access flags required by Arrow (Netty/nio) and Spark. -->
     <test.addopens>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED</test.addopens>
   </properties>
@@ -102,7 +106,7 @@
         <artifactId>scalatest-maven-plugin</artifactId>
         <version>2.2.0</version>
         <configuration>
-          <argLine>-Xmx6g ${test.addopens}</argLine>
+          <argLine>-Xmx6g ${test.addopens} -Doffload.engines=${offload.engines}</argLine>
         </configuration>
         <executions>
           <execution>
