@@ -21,14 +21,11 @@ static bool RunSql(duckdb_connection con, const std::string& sql) {
 int main() {
   duckdb_database db;
   duckdb_connection con;
-  if (duckdb_open(nullptr, &db) != DuckDBSuccess || duckdb_connect(db, &con) != DuckDBSuccess) {
-    std::cerr << "open/connect failed\n";
+  std::string err;
+  if (!offload::OpenDuckDBWithSubstrait(&db, &con, &err)) {
+    std::cerr << "open failed: " << err << std::endl;
     return 2;
   }
-
-  // Load substrait (community install needs network on first run).
-  if (!RunSql(con, "INSTALL substrait FROM community;")) return 2;
-  if (!RunSql(con, "LOAD substrait;")) return 2;
 
   // Write a 5-row Parquet file.
   const std::string path = "test_scan.parquet";

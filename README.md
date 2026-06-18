@@ -12,34 +12,41 @@ count matching Spark.
 ## Layout
 - `duckdb-server/` — C++ Arrow Flight server embedding DuckDB (C API).
 - `spark-translator/` — Scala Flight client + Spark→Substrait translator.
-- `third_party/libduckdb/` — prebuilt DuckDB 1.2.2 C library (gitignored; see below).
+- `third_party/duckdb143/` — DuckDB 1.4.3 C lib + substrait extension (gitignored; see below).
 
 ## Versions
-See `VERSIONS.md`. Key reality checks discovered during Phase 1:
-- DuckDB pinned to **1.2.2** — the only line with a `substrait` community-extension build.
-- DuckDB driven via its **C API** (the prebuilt `.so` exports only that).
+See `VERSIONS.md`. Key reality checks:
+- DuckDB pinned to **1.4.3**; the `substrait` extension is **built from source**
+  (no prebuilt exists past 1.2.2) and vendored under `third_party/duckdb143/`.
+  This upgrade fixed an aggregate `from_substrait` segfault present on 1.2.2.
+- DuckDB driven via its **C API** (modern Arrow interface on 1.4.x).
 - Arrow **C++ 24** (system) server interoperates with Arrow **Java 19** client.
 - Scala/Spark build runs under **Temurin 17** (JDK 25 is the machine default).
 
 ## Prerequisites
 - CMake ≥ 3.25, a C++20 compiler, system Arrow 19+ with Flight
   (`find_package(Arrow)` + `find_package(ArrowFlight)`).
-- Network access (DuckDB installs the `substrait` community extension on first run).
 - Temurin 17 + Maven for the Scala side.
 
-### One-time: fetch libduckdb 1.2.2
+### One-time: vendor DuckDB 1.4.3 + the substrait extension
+Build `substrait-io/duckdb-substrait-extension` from source (its `duckdb`
+submodule pins v1.4.3): `GEN=ninja make release`. Then copy three artifacts into
+`third_party/duckdb143/`:
 ```bash
-mkdir -p third_party/libduckdb && cd third_party/libduckdb
-curl -sL -o d.zip https://github.com/duckdb/duckdb/releases/download/v1.2.2/libduckdb-linux-amd64.zip
-unzip -oq d.zip && rm d.zip   # -> duckdb.h, libduckdb.so, ...
+mkdir -p third_party/duckdb143
+cp <ext-repo>/duckdb/src/include/duckdb.h                                  third_party/duckdb143/
+cp <ext-repo>/build/release/src/libduckdb.so                              third_party/duckdb143/
+cp <ext-repo>/build/release/extension/substrait/substrait.duckdb_extension third_party/duckdb143/
 ```
+The extension is unsigned; the server loads it with `allow_unsigned_extensions`
+(override the path via `$SUBSTRAIT_EXTENSION_PATH`).
 
 ## Build & test
 
 ### C++ server (+ DuckDB substrait unit test)
 ```bash
 cd duckdb-server
-cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON   # DUCKDB_DIR defaults to ../third_party/libduckdb
+cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON   # DUCKDB_DIR defaults to ../third_party/duckdb143
 cmake --build build
 ctest --test-dir build --output-on-failure          # self-contained parquet round-trip
 ./build/flight_server                               # serves grpc://0.0.0.0:33333

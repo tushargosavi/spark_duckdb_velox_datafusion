@@ -1,24 +1,23 @@
-# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.2.2
+# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.4.3
 
 Round-trip = Spark optimized logical plan → `substrait-spark` 0.93.0 → Arrow Flight
-→ DuckDB 1.2.2 `from_substrait` (community extension) → Arrow result.
+→ DuckDB 1.4.3 `from_substrait` (substrait extension built from source) → Arrow result.
 
 | Operator class | Substrait | Offloaded? | Notes |
 |---|---|---|---|
-| Table scan (parquet) | `ReadRel.local_files` | ✅ | Phase 1, Milestone 2 |
+| Table scan (parquet) | `ReadRel.local_files` | ✅ | values match Spark |
 | Filter + Project | `FilterRel`/`ProjectRel` + `gt` fn ref | ✅ | function reference maps fine |
+| Group-by aggregate | `AggregateRel` (`sum`, `count`) | ✅ | **fixed by the DuckDB upgrade** (see below) |
 | Inner join | `JoinRel` + two `local_files` | ✅ | values match Spark |
-| **Aggregate (group-by)** | `AggregateRel` | ❌ | **segfault inside DuckDB 1.2.2 `duckdb_execute_prepared_arrow` / `from_substrait`** — reproduced standalone (no Arrow/JVM involved). Crashes for `count`-only, `sum`-only, and combined; i.e. the `AggregateRel` shape substrait-spark 0.93.0 emits is not consumable by the 1.2.2 extension. Not a clean "unsupported" error — a hard crash. |
 
-## Impact
-Aggregates are central to TPC-H (Q1, Q3, Q6 all aggregate). The benchmark
-milestone (M4) is blocked on aggregate offload with the **0.93.0 ↔ 1.2.2**
-pairing. This is the version-skew risk (#2 in the spec) fully realized: 1.2.2's
-consumer predates the spec era of substrait-spark 0.93.0.
+## Resolved: aggregate crash was a DuckDB-version issue
+With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
+on substrait-spark 0.93.0 `AggregateRel` plans (reproduced standalone for
+count/sum/both). DuckDB 1.2.2 handled its *own* aggregate substrait fine, so the
+crash was the 1.2.2 consumer choking on the newer-spec plan shape.
 
-## Candidate mitigations (pending decision)
-1. Use an older `substrait-spark` contemporaneous with DuckDB 1.2.2's extension
-   (early-2025 substrait spec), e.g. the legacy `io.substrait:spark` line.
-2. Build the `duckdb-substrait` extension from source against a newer DuckDB
-   (e.g. 1.4) so the consumer matches 0.93.0.
-3. Limit the benchmark to non-aggregate queries (scan/filter/project/join).
+Building the `duckdb-substrait` extension from source against **DuckDB 1.4.3**
+(repo `v1.2.2-16-g29518b2`, `duckdb` submodule `v1.4.3`) gives a consumer new
+enough to parse 0.93.0 aggregate plans. The exact plan that segfaulted 1.2.2 now
+returns correct results on 1.4.3. All four operator classes round-trip and match
+Spark. The version-skew risk (#2) is resolved by pinning to the newer pairing.

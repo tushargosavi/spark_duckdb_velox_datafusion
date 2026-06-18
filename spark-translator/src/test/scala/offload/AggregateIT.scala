@@ -7,10 +7,8 @@ import java.nio.file.Files
 
 class AggregateIT extends AnyFunSuite with RoundTripSupport {
 
-  // KNOWN GAP: DuckDB 1.2.2's from_substrait segfaults on substrait-spark 0.93.0
-  // AggregateRel plans (reproduced standalone for count/sum/both). Ignored so the
-  // suite stays green and the server isn't crashed. See docs/superpowers/coverage.md.
-  ignore("group-by aggregate: offloaded rows equal Spark rows") {
+  // Works on DuckDB 1.4.3 + newer substrait extension (segfaulted on 1.2.2).
+  test("group-by aggregate: offloaded rows equal Spark rows") {
     val dir = Files.createTempDirectory("agg").toFile
     val path = new java.io.File(dir, "data.parquet").getAbsolutePath
     val ss = spark
