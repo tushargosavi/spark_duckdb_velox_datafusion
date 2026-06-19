@@ -11,6 +11,7 @@ count matching Spark.
 
 ## Layout
 - `duckdb-server/` — C++ Arrow Flight server embedding DuckDB (C API).
+- `datafusion-server/` — Rust Arrow Flight server executing Substrait via DataFusion.
 - `spark-translator/` — Scala Flight client + Spark→Substrait translator.
 - `third_party/duckdb143/` — DuckDB 1.4.3 C lib + substrait extension (gitignored; see below).
 
@@ -61,3 +62,31 @@ mvn test    # SubstraitTranslatorSpec (unit) + ScanRoundTripIT (boots the server
 ```
 The scalatest run passes JDK 17 `--add-opens` flags (configured in `pom.xml`)
 required by Arrow and Spark.
+
+### Rust DataFusion server (second engine)
+```bash
+cd datafusion-server
+cargo build --release          # pulls datafusion + datafusion-substrait from crates.io
+cargo test                     # self-contained Substrait round-trip unit test
+./target/release/datafusion-server   # serves grpc://0.0.0.0:33334 (DATAFUSION_FLIGHT_PORT overrides)
+```
+The server is stateless: each Flight `do_get` carries a complete Substrait plan whose
+parquet scans it reads directly. Spark writes parquet as a directory of `part-*` files,
+so the server rewrites multi-file `LocalFiles` scans into registered parquet tables
+before handing the plan to DataFusion's Substrait consumer.
+
+### Running the e2e suites against both engines
+```bash
+cd spark-translator
+mvn test                                   # both duckdb (:33333) and datafusion (:33334)
+mvn -Doffload.engines=datafusion test      # datafusion only
+mvn -Doffload.engines=duckdb test          # duckdb only
+```
+Each round-trip suite asserts the offloaded result equals Spark for every selected engine.
+
+| Round-trip      | DuckDB | DataFusion |
+|-----------------|--------|------------|
+| scan            | ✅     | ✅ |
+| filter+project  | ✅     | ✅ |
+| aggregate       | ✅     | ✅ |
+| join            | ✅     | ✅ |
