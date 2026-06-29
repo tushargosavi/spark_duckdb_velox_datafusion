@@ -163,8 +163,8 @@ fn rewrite_rel<'a>(
     })
 }
 
-/// If `read` is a `LocalFiles` read, register the parent directory as parquet
-/// and replace the read with a `NamedTable`.
+/// If `read` is a `LocalFiles` read, register its parquet path as a table and
+/// replace the read with a `NamedTable`.
 async fn rewrite_read(
     ctx: &SessionContext,
     read: &mut ReadRel,
@@ -174,20 +174,23 @@ async fn rewrite_read(
         return Ok(());
     };
 
-    // Collect the filesystem paths of all items.
+    // Collect the filesystem paths of all items, noting whether any item is a
+    // folder URI (which we register directly rather than deriving a parent).
     let mut paths: Vec<String> = Vec::with_capacity(local.items.len());
+    let mut any_folder = false;
     for item in &local.items {
-        let raw = match item.path_type.as_ref() {
-            Some(PathType::UriFile(p)) => p,
-            Some(PathType::UriFolder(p)) => p,
-            Some(PathType::UriPath(p)) => p,
-            Some(PathType::UriPathGlob(p)) => p,
+        let (raw, is_folder) = match item.path_type.as_ref() {
+            Some(PathType::UriFile(p)) => (p, false),
+            Some(PathType::UriPath(p)) => (p, false),
+            Some(PathType::UriPathGlob(p)) => (p, false),
+            Some(PathType::UriFolder(p)) => (p, true),
             None => {
                 return Err(DataFusionError::Execution(
                     "LocalFiles item has no path_type".to_string(),
                 ))
             }
         };
+        any_folder = any_folder || is_folder;
         paths.push(strip_file_scheme(raw));
     }
 
@@ -197,18 +200,16 @@ async fn rewrite_read(
         ));
     }
 
-    // All items of one ReadRel live in the same Spark output directory, listed as
-    // individual `part-*.parquet` file URIs, so register that parent directory.
-    let dir = parent_dir(&paths[0]);
+    let target = registration_target(&paths, any_folder);
 
     let name = format!("offload_scan_{next_id}");
     *next_id += 1;
 
-    ctx.register_parquet(&name, &dir, ParquetReadOptions::default())
+    ctx.register_parquet(&name, &target, ParquetReadOptions::default())
         .await
         .map_err(|e| {
             DataFusionError::Execution(format!(
-                "register parquet dir {dir:?} as {name:?}: {e}"
+                "register parquet {target:?} as {name:?}: {e}"
             ))
         })?;
 
@@ -218,6 +219,23 @@ async fn rewrite_read(
     }));
 
     Ok(())
+}
+
+/// Decide which path to register as one parquet table for a `LocalFiles` read:
+/// - a folder item is registered directly;
+/// - a single file is registered as-is (one file per table, e.g. tpchgen output);
+/// - multiple files are partitions written into one directory (e.g. Spark
+///   `part-*.parquet`), so register their common parent directory.
+///
+/// Registering the parent directory is only correct when the files are the sole
+/// occupants of that directory; deriving it from a lone single-file path would
+/// wrongly pull in sibling tables, so that case registers the file itself.
+fn registration_target(paths: &[String], any_folder: bool) -> String {
+    if any_folder || paths.len() == 1 {
+        paths[0].clone()
+    } else {
+        parent_dir(&paths[0])
+    }
 }
 
 /// Strip a leading `file://` (or `file:`) scheme from a URI, returning a plain
@@ -261,5 +279,33 @@ mod tests {
         );
         assert_eq!(parent_dir("/p.parquet"), "/");
         assert_eq!(parent_dir("p.parquet"), "p.parquet");
+    }
+
+    #[test]
+    fn single_file_registers_the_file_not_its_parent() {
+        // One file per table (e.g. tpchgen output): must NOT register the shared
+        // parent dir, which would merge sibling tables.
+        assert_eq!(
+            registration_target(&["/data/sf10/lineitem.parquet".to_string()], false),
+            "/data/sf10/lineitem.parquet"
+        );
+    }
+
+    #[test]
+    fn multiple_files_register_their_common_parent_dir() {
+        // Spark part-files written into one dedicated output directory.
+        let parts = vec![
+            "/tmp/out/data.parquet/part-00000.parquet".to_string(),
+            "/tmp/out/data.parquet/part-00001.parquet".to_string(),
+        ];
+        assert_eq!(registration_target(&parts, false), "/tmp/out/data.parquet");
+    }
+
+    #[test]
+    fn folder_item_registers_the_folder() {
+        assert_eq!(
+            registration_target(&["/tmp/out/data.parquet".to_string()], true),
+            "/tmp/out/data.parquet"
+        );
     }
 }
