@@ -1,4 +1,4 @@
-# Quickstart — run Spark queries offloaded to DuckDB or DataFusion
+# Quickstart — run Spark queries offloaded to DuckDB, DataFusion, or Velox
 
 This walks through launching an Arrow Flight backend and running a Spark SQL
 query on **your own Parquet data**, executed in the backend engine and returned
@@ -7,9 +7,11 @@ to the JVM.
 Pipeline: your Spark SQL → optimized logical plan → Substrait → Arrow Flight →
 engine executes against your Parquet → Arrow results back.
 
-Two backends are supported:
+Three backends are supported:
 - **DuckDB** (C++ server on `:33333`) — original backend.
 - **DataFusion** (Rust server on `:33334`) — second engine; benchmark target.
+- **Velox** (C++ server on `:33335`) — third engine; custom Substrait→Velox
+  translator (Velox has no in-tree Substrait consumer anymore).
 
 ## 0. One-time setup
 
@@ -25,6 +27,10 @@ You need (see `VERSIONS.md` for why these exact pieces):
    `JAVA_HOME` to `~/.sdkman/candidates/java/17.0.19-tem`; override `JAVA_HOME`
    if yours differs.
 4. **Rust + Cargo** if you want to run the DataFusion backend.
+5. **A Velox build** if you want the Velox backend: `bin/build-velox.sh` clones
+   the pinned checkout into `third_party/velox`; the first `bin/velox-server.sh`
+   compiles all of Velox (~30-60 min, needs its C++ deps — folly/fizz/wangle/
+   fbthrift etc. — installed, e.g. under `~/.local`).
 
 Build the servers:
 ```bash
@@ -36,6 +42,10 @@ cmake --build build
 # DataFusion
 cd datafusion-server
 cargo build --release
+
+# Velox (first build is long)
+bin/build-velox.sh
+bin/velox-server.sh   # Ctrl-C once it prints "listening" if you only wanted the build
 ```
 
 ## 1. Launch a server
@@ -62,6 +72,16 @@ bin/datafusion-server.sh
 This builds `datafusion-server` if needed and runs it. The port can be overridden
 with `DATAFUSION_FLIGHT_PORT`.
 
+### Velox (port 33335)
+
+```bash
+bin/velox-server.sh
+# -> velox_server listening on grpc://0.0.0.0:33335
+```
+
+This configures/builds `velox-server` if needed and runs it. The port can be
+overridden with `VELOX_FLIGHT_PORT`.
+
 ## 2. Run a query on your own data
 
 Use the helper script (a server must be running):
@@ -71,7 +91,8 @@ bin/offload-query.sh <parquet-path> "<spark-sql>" [host] [port]
 ```
 
 The default host/port is `127.0.0.1 33333` (DuckDB). To target DataFusion, pass
-`127.0.0.1 33334`. Same client, same SQL, same data — different engine.
+`127.0.0.1 33334`; for Velox, `127.0.0.1 33335`. Same client, same SQL, same
+data — different engine.
 
 **How your data becomes tables:**
 - If `<parquet-path>` is a **directory of `name.parquet` files**, each is
@@ -126,6 +147,7 @@ bin/tpch-query.sh <1-22> [scale-factor] [host] [port]      # default port 33333 
 bin/tpch-query.sh 7                          # Q7 on SF1 via DuckDB
 bin/tpch-query.sh 1 10                       # Q1 on SF10 via DuckDB
 bin/tpch-query.sh 1 1 127.0.0.1 33334        # Q1 via DataFusion
+bin/tpch-query.sh 1 1 127.0.0.1 33335        # Q1 via Velox
 ```
 It prints the query text, then the offloaded result and timing. Coverage differs
 by engine: DuckDB offloads 17/22 queries; DataFusion offloads 19/22. See
@@ -150,7 +172,7 @@ falls back to Spark (offload is all-or-nothing by design).
 - **JDK:** Spark 3.5 needs Java 8/11/17. The script uses Temurin 17 and sets the
   `--add-opens` flags Spark requires on JDK 17.
 - **`Address already in use`** on launch means a server is already on that port:
-  `pkill -x flight_server` (DuckDB) or `pkill -x datafusion-server` (DataFusion),
+  `pkill -x flight_server` (DuckDB), `pkill -x datafusion-server` (DataFusion), or `pkill -x velox_server` (Velox),
   then relaunch.
 - **Custom extension path:** set `SUBSTRAIT_EXTENSION_PATH` before launching the
   server to load the extension from elsewhere.
