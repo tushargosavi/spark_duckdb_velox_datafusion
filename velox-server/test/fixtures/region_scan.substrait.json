@@ -1,0 +1,44 @@
+{
+  "extensionUrns": [{"extensionUrnAnchor": 1, "urn": "extension:io.substrait:functions_comparison"}],
+  "extensions": [{"extensionFunction": {"functionAnchor": 1, "name": "gte:any_any", "extensionUrnReference": 1}}],
+  "relations": [{
+    "root": {
+      "names": ["region_name"],
+      "input": {
+        "project": {
+          "common": {"emit": {"outputMapping": [3]}},
+          "expressions": [{"selection": {"directReference": {"structField": {"field": 1}}, "rootReference": {}}}],
+          "input": {
+            "filter": {
+              "condition": {
+                "scalarFunction": {
+                  "functionReference": 1,
+                  "outputType": {"bool": {"nullability": "NULLABILITY_NULLABLE"}},
+                  "arguments": [
+                    {"value": {"selection": {"directReference": {"structField": {}}, "rootReference": {}}}},
+                    {"value": {"literal": {"i64": "2"}}}
+                  ]
+                }
+              },
+              "input": {
+                "read": {
+                  "baseSchema": {
+                    "names": ["r_regionkey", "r_name", "r_comment"],
+                    "struct": {
+                      "types": [
+                        {"i64": {"nullability": "NULLABILITY_NULLABLE"}},
+                        {"string": {"nullability": "NULLABILITY_NULLABLE"}},
+                        {"string": {"nullability": "NULLABILITY_NULLABLE"}}
+                      ]
+                    }
+                  },
+                  "localFiles": {"items": [{"uriFile": "file://@REPO@/bench/data/sf1/region.parquet", "parquet": {}}]}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }]
+}
