@@ -1,0 +1,60 @@
+#pragma once
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "substrait/plan.pb.h"
+#include "velox/connectors/Connector.h"
+#include "velox/core/Expressions.h"
+#include "velox/core/PlanNode.h"
+#include "velox/type/Type.h"
+
+namespace offload {
+
+struct ScanSplits {
+  facebook::velox::core::PlanNodeId scanNodeId;
+  std::vector<std::shared_ptr<facebook::velox::connector::ConnectorSplit>> splits;
+};
+
+struct TranslateResult {
+  facebook::velox::core::PlanNodePtr root;
+  std::vector<ScanSplits> scans;
+};
+
+// Scoped Substrait->Velox translator for the plans the io.substrait spark35
+// producer emits (spec 0.87, URN extensions). Unsupported constructs throw
+// std::runtime_error naming the construct.
+class SubstraitToVelox {
+ public:
+  SubstraitToVelox() = default;
+
+  TranslateResult Translate(const substrait::Plan& plan);
+
+  // Exposed for tests.
+  facebook::velox::TypePtr TranslateType(const substrait::Type& t);
+  facebook::velox::core::TypedExprPtr TranslateExpr(
+      const substrait::Expression& e,
+      const facebook::velox::RowTypePtr& input);
+  void LoadFunctions(const substrait::Plan& plan);
+
+ private:
+  std::string FreshName();  // "c0", "c1", ... globally unique per plan
+  std::string NextPlanNodeId();
+  std::string VeloxFunctionName(uint32_t anchor);
+
+  facebook::velox::core::PlanNodePtr TranslateRel(const substrait::Rel& r);
+  facebook::velox::core::PlanNodePtr TranslateRead(const substrait::ReadRel& r);
+  facebook::velox::core::PlanNodePtr TranslateAggregate(
+      const substrait::AggregateRel& agg);
+  facebook::velox::core::PlanNodePtr TranslateJoin(const substrait::JoinRel& j);
+  facebook::velox::core::PlanNodePtr ApplyEmit(
+      const substrait::RelCommon& common,
+      const facebook::velox::core::PlanNodePtr& full);
+
+  std::unordered_map<uint32_t, std::string> fnByAnchor_;
+  std::vector<ScanSplits> scans_;
+  int nameCounter_ = 0;
+  int planNodeCounter_ = 0;
+};
+
+}  // namespace offload
