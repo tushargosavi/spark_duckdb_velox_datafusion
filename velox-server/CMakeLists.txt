@@ -53,6 +53,9 @@ target_link_libraries(velox_server PRIVATE
 # ---- tests ----
 enable_testing()
 
+# Tests use plain assert(); keep asserts live even in Release builds.
+set(TEST_TARGETS test_smoke test_decode test_expr test_plan_translate test_execute test_agg_join)
+
 add_executable(test_smoke test/test_smoke.cpp)
 target_link_libraries(test_smoke PRIVATE velox_init ArrowFlight::arrow_flight_shared Arrow::arrow_shared)
 add_test(NAME smoke COMMAND test_smoke)
@@ -86,3 +89,7 @@ target_compile_definitions(test_agg_join PRIVATE
   FIXTURE_DIR="${CMAKE_SOURCE_DIR}/test/fixtures")
 target_link_libraries(test_agg_join PRIVATE execute_substrait)
 add_test(NAME agg_join COMMAND test_agg_join)
+
+foreach(t ${TEST_TARGETS})
+  target_compile_options(${t} PRIVATE -UNDEBUG)
+endforeach()
