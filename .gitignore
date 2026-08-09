@@ -21,3 +21,4 @@ bench/data/
 
 # Rust / Cargo
 datafusion-server/target/
+velox-server/build/
