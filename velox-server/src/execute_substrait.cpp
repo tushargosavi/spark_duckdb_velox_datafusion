@@ -44,13 +44,15 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches;
     std::shared_ptr<arrow::Schema> schema;
     while (auto rowVector = task->next()) {
-      // Load any lazy vectors before export.
-      rowVector->loadedVector();
+      // Recursively load lazy vectors and flatten dictionary wrappings (join
+      // probe output wraps columns) before export — loadedVector() alone only
+      // unwraps the top-level row.
+      VectorPtr flat = std::static_pointer_cast<BaseVector>(rowVector);
+      BaseVector::flattenVector(flat);
       ArrowArray arr;
       ArrowSchema sch;
-      exportToArrow(std::static_pointer_cast<BaseVector>(rowVector), arr,
-                    pool.get());
-      exportToArrow(std::static_pointer_cast<BaseVector>(rowVector), sch);
+      exportToArrow(flat, arr, pool.get());
+      exportToArrow(flat, sch);
       ARROW_ASSIGN_OR_RAISE(auto batch, arrow::ImportRecordBatch(&arr, &sch));
       // The imported batch zero-copy references Velox pool memory; deep-copy
       // into Arrow-owned memory so the batch outlives the task and pool.
