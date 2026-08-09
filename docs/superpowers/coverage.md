@@ -1,18 +1,38 @@
-# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.4.3 / DataFusion 54
+# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.4.3 / DataFusion 54 / Velox
 
 Round-trip = Spark optimized logical plan → `substrait-spark` 0.93.0 → Arrow Flight
 → backend Substrait consumer → Arrow result.
 
-Two backends are wired up:
+Three backends are wired up:
 - **DuckDB 1.4.3** on `:33333`
 - **DataFusion 54** on `:33334`
+- **Velox** (pinned checkout, see `third_party/velox.commit`) on `:33335` — via a
+  custom Substrait→Velox translator in `velox-server/` (Velox deleted its
+  in-tree consumer in 2024; Gluten's speaks a different Substrait dialect)
 
-| Operator class | Substrait | DuckDB | DataFusion | Notes |
-|---|---|---|---|---|
-| Table scan (parquet) | `ReadRel.local_files` | ✅ | ✅ | values match Spark |
-| Filter + Project | `FilterRel`/`ProjectRel` + `gt` fn ref | ✅ | ✅ | function reference maps fine |
-| Group-by aggregate | `AggregateRel` (`sum`, `count`) | ✅ | ✅ | DuckDB fixed by upgrade to 1.4.3 |
-| Inner join | `JoinRel` + two `local_files` | ✅ | ✅ | values match Spark |
+| Operator class | Substrait | DuckDB | DataFusion | Velox | Notes |
+|---|---|---|---|---|---|
+| Table scan (parquet) | `ReadRel.local_files` | ✅ | ✅ | ✅ | values match Spark |
+| Filter + Project | `FilterRel`/`ProjectRel` + `gt` fn ref | ✅ | ✅ | ✅ | function reference maps fine |
+| Group-by aggregate | `AggregateRel` (`sum`, `count`) | ✅ | ✅ | ✅ | DuckDB fixed by upgrade to 1.4.3 |
+| Inner join | `JoinRel` + two `local_files` | ✅ | ✅ | ✅ | values match Spark |
+
+## Velox backend — first increment (2026-08-10)
+
+The four basic round-trips above pass against Velox alongside the other two
+engines (`mvn test` runs every suite against all three). The C++ unit suite
+additionally executes the **real dumped TPC-H q06 plan** against SF1 and matches
+the reference revenue (123141078.2283), covering decimal multiply/sum, date
+filters, and `and`/`is_not_null` lowering. The translator covers
+scan/filter/project (incl. `emit` remapping), single-grouping aggregates
+(sum/count/avg/min/max, with post-cast to Spark's declared types), inner/left/
+right/full equi-joins (with join-side renaming on column collisions), sort, and
+limit. Scalar call types resolve through Velox's own function registry because
+Spark's declared decimal types differ from Velox's inference (e.g. multiply:
+DECIMAL(30,4) vs DECIMAL(31,4)). Unsupported constructs (semi/anti joins,
+GROUPING SETS, measure filters, ReadRel projection masks, timestamps beyond the
+type map) fail loudly naming the construct. TPC-H sweep for Velox: not yet
+attempted (next increment).
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**

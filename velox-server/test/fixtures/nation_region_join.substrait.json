@@ -1,0 +1,58 @@
+{
+  "extensionUrns": [{"extensionUrnAnchor": 1, "urn": "extension:io.substrait:functions_comparison"}],
+  "extensions": [{"extensionFunction": {"functionAnchor": 1, "name": "equal:any_any", "extensionUrnReference": 1}}],
+  "relations": [{
+    "root": {
+      "names": ["nation_name", "region_name"],
+      "input": {
+        "project": {
+          "common": {"emit": {"outputMapping": [7, 8]}},
+          "expressions": [
+            {"selection": {"directReference": {"structField": {"field": 1}}, "rootReference": {}}},
+            {"selection": {"directReference": {"structField": {"field": 5}}, "rootReference": {}}}
+          ],
+          "input": {
+            "join": {
+              "type": "JOIN_TYPE_INNER",
+              "expression": {
+                "scalarFunction": {
+                  "functionReference": 1,
+                  "outputType": {"bool": {"nullability": "NULLABILITY_NULLABLE"}},
+                  "arguments": [
+                    {"value": {"selection": {"directReference": {"structField": {"field": 2}}, "rootReference": {}}}},
+                    {"value": {"selection": {"directReference": {"structField": {"field": 4}}, "rootReference": {}}}}
+                  ]
+                }
+              },
+              "left": {
+                "read": {
+                  "baseSchema": {
+                    "names": ["n_nationkey", "n_name", "n_regionkey", "n_comment"],
+                    "struct": {"types": [
+                      {"i64": {"nullability": "NULLABILITY_NULLABLE"}},
+                      {"string": {"nullability": "NULLABILITY_NULLABLE"}},
+                      {"i64": {"nullability": "NULLABILITY_NULLABLE"}},
+                      {"string": {"nullability": "NULLABILITY_NULLABLE"}}]}
+                  },
+                  "localFiles": {"items": [{"uriFile": "file://@REPO@/bench/data/sf1/nation.parquet", "parquet": {}}]}
+                }
+              },
+              "right": {
+                "read": {
+                  "baseSchema": {
+                    "names": ["r_regionkey", "r_name", "r_comment"],
+                    "struct": {"types": [
+                      {"i64": {"nullability": "NULLABILITY_NULLABLE"}},
+                      {"string": {"nullability": "NULLABILITY_NULLABLE"}},
+                      {"string": {"nullability": "NULLABILITY_NULLABLE"}}]}
+                  },
+                  "localFiles": {"items": [{"uriFile": "file://@REPO@/bench/data/sf1/region.parquet", "parquet": {}}]}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }]
+}

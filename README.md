@@ -12,8 +12,12 @@ count matching Spark.
 ## Layout
 - `duckdb-server/` — C++ Arrow Flight server embedding DuckDB (C API).
 - `datafusion-server/` — Rust Arrow Flight server executing Substrait via DataFusion.
+- `velox-server/` — C++ Arrow Flight server executing Substrait via Velox
+  (custom Substrait→Velox translator; see below).
 - `spark-translator/` — Scala Flight client + Spark→Substrait translator.
 - `third_party/duckdb143/` — DuckDB 1.4.3 C lib + substrait extension (gitignored; see below).
+- `third_party/velox/` — Velox checkout pinned by `third_party/velox.commit`
+  (gitignored; cloned by `bin/build-velox.sh`).
 
 ## Versions
 See `VERSIONS.md`. Key reality checks:
@@ -75,18 +79,32 @@ parquet scans it reads directly. Spark writes parquet as a directory of `part-*`
 so the server rewrites multi-file `LocalFiles` scans into registered parquet tables
 before handing the plan to DataFusion's Substrait consumer.
 
-### Running the e2e suites against both engines
+### C++ Velox server (third engine)
+```bash
+bin/build-velox.sh             # clone Velox at the pinned commit (third_party/velox.commit)
+bin/velox-server.sh            # configure + build (first build ~30-60 min) + serve :33335
+```
+Velox deleted its in-tree Substrait consumer in 2024, so `velox-server` carries a
+**custom scoped Substrait→Velox translator** (`src/substrait_to_velox.cpp`):
+scan/filter/project/aggregate/join/sort/limit map to Velox `PlanNode`s, `LocalFiles`
+parquet paths (single files or Spark part-file directories) become Hive-connector
+splits, and results export over Velox's Arrow C-ABI bridge. Unsupported constructs
+fail loudly with the construct named. Port override: `VELOX_FLIGHT_PORT`. See
+`docs/superpowers/specs/2026-08-09-velox-substrait-executor-design.md`.
+C++ unit tests (incl. real TPC-H q06 against SF1): `ctest --test-dir velox-server/build`.
+
+### Running the e2e suites against the engines
 ```bash
 cd spark-translator
-mvn test                                   # both duckdb (:33333) and datafusion (:33334)
-mvn -Doffload.engines=datafusion test      # datafusion only
-mvn -Doffload.engines=duckdb test          # duckdb only
+mvn test                                   # duckdb (:33333) + datafusion (:33334) + velox (:33335)
+mvn -Doffload.engines=velox test           # velox only
+mvn -Doffload.engines=duckdb,datafusion test
 ```
 Each round-trip suite asserts the offloaded result equals Spark for every selected engine.
 
-| Round-trip      | DuckDB | DataFusion |
-|-----------------|--------|------------|
-| scan            | ✅     | ✅ |
-| filter+project  | ✅     | ✅ |
-| aggregate       | ✅     | ✅ |
-| join            | ✅     | ✅ |
+| Round-trip      | DuckDB | DataFusion | Velox |
+|-----------------|--------|------------|-------|
+| scan            | ✅     | ✅ | ✅ |
+| filter+project  | ✅     | ✅ | ✅ |
+| aggregate       | ✅     | ✅ | ✅ |
+| join            | ✅     | ✅ | ✅ |
