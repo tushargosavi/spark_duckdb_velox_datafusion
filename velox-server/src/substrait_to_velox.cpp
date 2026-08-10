@@ -402,9 +402,26 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
 
   ScanSplits ss;
   ss.scanNodeId = scanId;
+  // With multiple drivers, split large files into byte ranges so a single
+  // parquet file scans in parallel (the reader assigns row groups by range).
+  constexpr uint64_t kSplitBytes = 128ull << 20;
   for (const auto& p : paths) {
-    ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
-        kHiveConnectorId, p, dwio::common::FileFormat::PARQUET));
+    uint64_t size = 0;
+    try {
+      size = std::filesystem::file_size(p);
+    } catch (const std::exception&) {
+      size = 0;  // unknown size: one whole-file split
+    }
+    if (parallel_ && size > kSplitBytes) {
+      for (uint64_t off = 0; off < size; off += kSplitBytes) {
+        ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
+            kHiveConnectorId, p, dwio::common::FileFormat::PARQUET, off,
+            std::min(kSplitBytes, size - off)));
+      }
+    } else {
+      ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
+          kHiveConnectorId, p, dwio::common::FileFormat::PARQUET));
+    }
   }
   scans_.push_back(std::move(ss));
 
