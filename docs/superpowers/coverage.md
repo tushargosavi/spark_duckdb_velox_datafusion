@@ -239,3 +239,48 @@ Notes:
   `0.0001` fraction threshold scales with SF), so the server errored with
   "plan produced no result schema". `execute_substrait` now also returns the
   DataFrame's schema, used when the batch list is empty.
+
+## SF10 perf comparison — fresh consistent runs (2026-08-10, post-rewrites)
+
+One run per engine, identical (current) query text everywhere, all engines at
+full parallelism, all 66 engine-query results `match=true`. This supersedes the
+mixed-provenance table above for timing comparisons. Spark column = average of
+the three runs' own baselines.
+
+**Suite totals:** DuckDB **27.4s** (geomean 6.4x vs Spark, fastest on 13/22) ·
+DataFusion **34.5s** (5.5x, fastest on 9/22) · Velox **62.2s** (3.1x, fastest on
+0/22) · native Spark 186.6s.
+
+| Query | Spark ms | DuckDB ms | DataFusion ms | Velox ms |
+|---|---|---|---|---|
+| Q1 | 25464 | 1031 | 2061 | 1595 |
+| Q2 | 4547 | 309 | 449 | 1170 |
+| Q3 | 6587 | 783 | 930 | 2290 |
+| Q4 | 5826 | 855 | 304 | 1374 |
+| Q5 | 10852 | 1030 | 1671 | 5797 |
+| Q6 | 1627 | 338 | 402 | 518 |
+| Q7 | 9165 | 1441 | 2592 | 2818 |
+| Q8 | 4895 | 1350 | 1930 | 3995 |
+| Q9 | 8768 | 1657 | 3258 | 6568 |
+| Q10 | 5879 | 1039 | 3037 | 2577 |
+| Q11 | 1581 | 240 | 341 | 944 |
+| Q12 | 3377 | 512 | 439 | 579 |
+| Q13 | 5393 | 964 | 822 | 4523 |
+| Q14 | 2541 | 630 | 584 | 1027 |
+| Q15 | 4462 | 1140 | 1102 | 1483 |
+| Q16 | 3221 | 483 | 317 | 495 |
+| Q17 | 12277 | 2221 | 2747 | 3685 |
+| Q18 | 16138 | 2514 | 2729 | 4894 |
+| Q19 | 3094 | 748 | 821 | 770 |
+| Q20 | 2770 | 854 | 745 | 966 |
+| Q21 | 45645 | 7022 | 6991 | 13455 |
+| Q22 | 2534 | 236 | 190 | 693 |
+
+Reading: DuckDB leads raw speed (embedded, no per-request setup); DataFusion
+wins the short scan-light queries; Velox — the only engine that needed no query
+rewrites or server-side plan fixes to reach 22/22 — trails on raw speed, with
+the gap concentrated in join/agg-heavy queries (Q5/Q9/Q13/Q21: stateless
+per-request path, Arrow deep-copy, single-driver distinct aggregation). Q21 is
+the hardest query for every engine (~7s DuckDB/DataFusion, 13.5s Velox, 44s
+Spark). Full interactive report (charts + methodology): published artifact
+"TPC-H SF10 — three-engine offload benchmark".
