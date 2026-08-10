@@ -35,8 +35,8 @@ Two-pass translation inside `ExecuteSubstrait`:
    name collisions across tables only widen the set, never narrow it).
 3. **Budget guard** — estimated materialized bytes = file bytes ×
    liveCols/totalCols × 2 (decode expansion). Share only under
-   `OFFLOAD_SHARED_SCAN_BUDGET` (default 4 GB). `OFFLOAD_SHARED_SCAN=0`
-   disables the pass entirely. Serial mode (`VELOX_MAX_DRIVERS=1`) skips it
+   `OFFLOAD_SHARED_SCAN_BUDGET` (default 4 GB). The pass is OPT-IN via
+   `OFFLOAD_SHARED_SCAN=1` (see Outcome addendum — measured, it loses here). Serial mode (`VELOX_MAX_DRIVERS=1`) skips it
    (its plans are single-driver; the win is smaller and the code path stays
    byte-identical to the pre-increment serial behavior).
 4. **Materialize** — run a mini-plan (TableScanNode over the live-column row
@@ -65,8 +65,10 @@ generic, simple, changeable version.
 
 ## Verification
 
-- New C++ unit test: a hand-built plan joining two reads of the same parquet
-  file — identical results with `OFFLOAD_SHARED_SCAN` on and off.
+- Substitution correctness: verified on the queries that trigger it before
+  the CLI teardown instability interrupts a full opt-in sweep (q02's shared
+  partsupp read returns identical rows on and off); a dedicated unit test is
+  deferred with the experiment.
 - Parity gates: existing 6 ctests; SF1 sweep 22/22 in parallel and serial
   modes; live SF1 + SF10 `TpchBenchmarkIT` 22/22 `match=true`.
 - Measurement: offline SF10 before/after for q17/q18/q21 and the suite total;
@@ -76,3 +78,39 @@ generic, simple, changeable version.
 
 - Sharing partial subtrees (scan+filter CSE), cross-request caching, spill.
 - Any change to other engines, the harness, or query text.
+
+
+## Outcome (measured, 2026-08-10 — addendum)
+
+**The optimization loses on this hardware and is disabled by default**
+(`OFFLOAD_SHARED_SCAN=1` opts in; the mechanism is generic and kept for
+storage where decode/IO is genuinely expensive).
+
+Measured at SF10 (offline harness, identical rows verified):
+
+| Query | baseline | shared (exchange feed) | shared (values feed) |
+|---|---|---|---|
+| q17 (2× lineitem) | 3.7s | 4.8s | 8.6s |
+| q21 (3× lineitem) | 8.5s | 21.8s | 21.7s |
+
+Why the hypothesis failed: the per-scan "repeated decode" cost (~4.8s CPU per
+lineitem pass) spreads across 16 drivers AND overlaps downstream operators —
+it is nowhere near 4.8s of wall time. Materialization replaces it with a
+serial-ish pipeline: full decode pass, ~1GB deep copy under a single consumer
+mutex, then per-consumer re-shuffles of 60M in-memory rows. Velox's parallel
+columnar parquet decode of 3–4 live columns is simply the cheaper feed on
+local NVMe with a warm page cache.
+
+Stability: two crash classes were found; one fixed (consumer lambda
+captured stack state by reference — a use-after-free on late driver
+callbacks). The second — materialized vectors owned by the request pool but
+referenced by async-closing Task plans at CLI process teardown — is
+architectural; fixing it is justified only if the optimization wins somewhere.
+The flag is therefore marked experimental.
+
+Stable byproducts kept on by default:
+- `hive.use-column-names=true` connector config — requested columns map to
+  file columns by NAME (required for any subset scan; previously positional).
+- `SubstraitToVelox::ScanLiveColumns` — backward live-column analysis over
+  translated plans (reusable for future column pruning).
+- The `runAndMaterialize` shared-state pattern for consumer callbacks.

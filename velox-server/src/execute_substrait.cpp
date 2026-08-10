@@ -9,6 +9,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 
 #include "substrait_to_velox.hpp"
 #include "velox_init.hpp"
@@ -45,6 +46,78 @@ folly::CPUThreadPoolExecutor* driverExecutor() {
   return e;
 }
 
+// Shared-scan materialization is an OPT-IN experiment (OFFLOAD_SHARED_SCAN=1).
+// Measured at SF10 it LOSES: parallel columnar decode of the few live columns
+// is cheaper than materialize + deep-copy + re-feed (q21 8.5s -> 21.8s, q17
+// 3.7s -> 4.8s). Kept for future scenarios (remote/cold storage, many
+// consumers) where decode is genuinely expensive.
+bool sharedScanEnabled() {
+  const char* e = std::getenv("OFFLOAD_SHARED_SCAN");
+  return e && std::string(e) == "1";
+}
+
+uint64_t sharedScanBudget() {
+  if (const char* e = std::getenv("OFFLOAD_SHARED_SCAN_BUDGET")) {
+    long long v = std::atoll(e);
+    if (v > 0) return static_cast<uint64_t>(v);
+  }
+  return 4ull << 30;  // 4 GB
+}
+
+// Run a plan fragment in parallel and collect its output as flattened
+// RowVectors deep-copied into `pool` (so they outlive the task's own pools).
+std::vector<RowVectorPtr> runAndMaterialize(
+    const core::PlanNodePtr& root,
+    const offload::ScanSplits& splits,
+    const std::shared_ptr<memory::MemoryPool>& pool,
+    std::vector<std::shared_ptr<exec::Task>>& keepAlive) {
+  // Consumer callbacks run on driver threads and can fire after the
+  // completion future resolves — state must be shared-owned, never stack
+  // references (a by-reference capture here was a use-after-free).
+  struct State {
+    std::mutex mu;
+    std::vector<RowVectorPtr> out;
+    std::exception_ptr error;
+    std::shared_ptr<memory::MemoryPool> pool;
+  };
+  auto state = std::make_shared<State>();
+  state->pool = pool;
+  static std::atomic<int64_t> seq{0};
+  exec::Consumer consumer = [state](RowVectorPtr data, bool /*drained*/,
+                                    ContinueFuture* /*future*/) {
+    if (data) {
+      std::lock_guard<std::mutex> g(state->mu);
+      try {
+        VectorPtr flat = std::static_pointer_cast<BaseVector>(data);
+        BaseVector::flattenVector(flat);
+        state->out.push_back(std::static_pointer_cast<RowVector>(
+            BaseVector::copy(*flat, state->pool.get())));
+      } catch (...) {
+        if (!state->error) state->error = std::current_exception();
+      }
+    }
+    return exec::BlockingReason::kNotBlocked;
+  };
+  auto task = exec::Task::create(
+      "shared-scan-" + std::to_string(seq++), core::PlanFragment{root}, 0,
+      core::QueryCtx::create(driverExecutor()),
+      exec::Task::ExecutionMode::kParallel, consumer);
+  for (auto split : splits.splits) {
+    task->addSplit(splits.scanNodeId, exec::Split(std::move(split)));
+  }
+  task->noMoreSplits(splits.scanNodeId);
+  task->start(maxDrivers());
+  task->taskCompletionFuture().wait();
+  if (task->error()) std::rethrow_exception(task->error());
+  // Driver threads may still be finalizing; dropping the last Task reference
+  // here races their close (observed as "pure virtual method called"). The
+  // caller holds the task until the whole request completes.
+  keepAlive.push_back(task);
+  std::lock_guard<std::mutex> g(state->mu);
+  if (state->error) std::rethrow_exception(state->error);
+  return std::move(state->out);
+}
+
 }  // namespace
 
 arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
@@ -57,11 +130,99 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
     }
 
     const bool parallel = maxDrivers() > 1;
+    // Declared before the translation result: shared-scan vectors are
+    // allocated from this pool and must be destroyed (with the plan) first.
+    auto pool = memory::memoryManager()->addLeafPool();
     SubstraitToVelox translator(parallel);
     auto translated = translator.Translate(plan);
 
     static std::atomic<int64_t> taskSeq{0};
-    auto pool = memory::memoryManager()->addLeafPool();
+
+    // Shared-scan pre-pass: if the plan reads the same file set more than
+    // once, materialize the live columns once and re-translate with the reads
+    // substituted by in-memory feeds. Structural trigger only; fails open.
+    std::vector<std::shared_ptr<exec::Task>> sharedScanTasks;
+    if (parallel && sharedScanEnabled()) {
+      try {
+        std::unordered_map<std::string, std::vector<const ScanSplits*>> groups;
+        for (const auto& s : translated.scans) {
+          groups[s.filesetKey].push_back(&s);
+        }
+        std::unordered_set<std::string> rootLive;
+        {
+          auto rt = translated.root->outputType();
+          for (uint32_t i = 0; i < rt->size(); ++i) rootLive.insert(rt->nameOf(i));
+        }
+        std::unordered_map<std::string, std::unordered_set<std::string>> scanLive;
+        bool analyzable = SubstraitToVelox::ScanLiveColumns(
+            translated.root, rootLive, scanLive);
+        if (std::getenv("OFFLOAD_SHARED_SCAN_DEBUG")) {
+          std::cerr << "[shared-scan] analyzable=" << analyzable << " groups:";
+          for (auto& [k, v] : groups) {
+            std::cerr << " " << v.size() << "x"
+                      << (k.empty() ? "<emptykey>" : k.substr(0, k.find('\n')));
+          }
+          std::cerr << std::endl;
+        }
+        std::unordered_map<std::string, SharedScanData> shared;
+        uint64_t budget = sharedScanBudget();
+        if (analyzable) {
+          for (auto& [key, scans] : groups) {
+            if (scans.size() < 2) continue;
+            const auto& schema = scans.front()->schema;
+            std::unordered_set<std::string> groupLive;
+            for (const auto* s : scans) {
+              auto it = scanLive.find(s->scanNodeId);
+              if (it != scanLive.end()) {
+                groupLive.insert(it->second.begin(), it->second.end());
+              }
+            }
+            std::vector<std::string> liveNames;
+            std::vector<TypePtr> liveTypes;
+            for (uint32_t i = 0; i < schema->size(); ++i) {
+              if (groupLive.count(schema->nameOf(i))) {
+                liveNames.push_back(schema->nameOf(i));
+                liveTypes.push_back(schema->childAt(i));
+              }
+            }
+            if (liveNames.empty()) {
+              liveNames.push_back(schema->nameOf(0));
+              liveTypes.push_back(schema->childAt(0));
+            }
+            uint64_t estimate = scans.front()->bytes * 2ull *
+                liveNames.size() / std::max<size_t>(1, schema->size());
+            if (std::getenv("OFFLOAD_SHARED_SCAN_DEBUG")) {
+              std::cerr << "[shared-scan] group bytes="
+                        << scans.front()->bytes << " live=" << liveNames.size()
+                        << "/" << schema->size() << " estimate=" << estimate
+                        << " budget=" << budget << std::endl;
+            }
+            if (estimate == 0 || estimate > budget) continue;
+            budget -= estimate;
+
+            auto liveType = ROW(
+                std::vector<std::string>(liveNames),
+                std::vector<TypePtr>(liveTypes));
+            SubstraitToVelox scratch(true);
+            auto [scanNode, scanSplits] =
+                scratch.BuildRawScan(scans.front()->paths, liveType);
+            auto vectors = runAndMaterialize(scanNode, scanSplits, pool, sharedScanTasks);
+            if (vectors.empty()) continue;  // empty table: nothing to gain
+            shared[key] = SharedScanData{liveType, std::move(vectors)};
+          }
+        }
+        if (!shared.empty()) {
+          SubstraitToVelox sharedTranslator(true);
+          sharedTranslator.SetSharedScans(std::move(shared), maxDrivers());
+          translated = sharedTranslator.Translate(plan);
+        }
+      } catch (const std::exception& e) {
+        std::cerr << "shared-scan pass failed, falling back: " << e.what()
+                  << std::endl;
+        SubstraitToVelox fallback(parallel);
+        translated = fallback.Translate(plan);
+      }
+    }
     std::vector<std::shared_ptr<arrow::RecordBatch>> batches;
     std::shared_ptr<arrow::Schema> schema;
 

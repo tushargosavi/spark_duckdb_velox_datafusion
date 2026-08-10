@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "substrait/plan.pb.h"
@@ -14,6 +15,17 @@ namespace offload {
 struct ScanSplits {
   facebook::velox::core::PlanNodeId scanNodeId;
   std::vector<std::shared_ptr<facebook::velox::connector::ConnectorSplit>> splits;
+  // Shared-scan detection metadata.
+  std::string filesetKey;              // sorted resolved paths, '\n'-joined
+  std::vector<std::string> paths;
+  facebook::velox::RowTypePtr schema;  // full base schema
+  uint64_t bytes = 0;                  // total file bytes
+};
+
+// Materialized data substituted for repeated reads of one file set.
+struct SharedScanData {
+  facebook::velox::RowTypePtr rowType;  // live-column subset of the schema
+  std::vector<facebook::velox::RowVectorPtr> vectors;
 };
 
 struct TranslateResult {
@@ -32,6 +44,26 @@ class SubstraitToVelox {
   explicit SubstraitToVelox(bool parallel = true) : parallel_(parallel) {}
 
   TranslateResult Translate(const substrait::Plan& plan);
+
+  // Shared-scan support: reads whose file set appears in `shared` translate to
+  // an in-memory parallel feed instead of a table scan. `drivers` sizes the
+  // chunked feed. Set before Translate().
+  void SetSharedScans(
+      std::unordered_map<std::string, SharedScanData> shared, uint32_t drivers);
+  // Raw parallel scan of `paths` producing `rowType` — used by the executor to
+  // materialize a shared scan once.
+  std::pair<facebook::velox::core::PlanNodePtr, ScanSplits> BuildRawScan(
+      const std::vector<std::string>& paths,
+      const facebook::velox::RowTypePtr& rowType);
+  // Backward live-column analysis: for every table scan under `node`, the set
+  // of its output columns that can affect the plan result (identity
+  // passthrough projections do not keep a column alive). Returns false if the
+  // tree contains a node kind the analysis doesn't cover (caller must not
+  // share on an under-approximation).
+  static bool ScanLiveColumns(
+      const facebook::velox::core::PlanNodePtr& node,
+      const std::unordered_set<std::string>& liveOut,
+      std::unordered_map<std::string, std::unordered_set<std::string>>& scanLive);
 
   // Exposed for tests.
   facebook::velox::TypePtr TranslateType(const substrait::Type& t);
@@ -71,8 +103,17 @@ class SubstraitToVelox {
   // drives hash-join build-side selection.
   uint64_t EstimateBytes(const facebook::velox::core::PlanNodePtr& node) const;
 
+  // Ranged parquet splits for `paths` appended to `ss` (fills bytes too).
+  void AppendRangedSplits(const std::vector<std::string>& paths, ScanSplits& ss);
+  // The in-memory substitute subgraph for a shared read (chunked values ->
+  // repartition -> full-schema padding project).
+  facebook::velox::core::PlanNodePtr BuildSharedSubstitute(
+      const SharedScanData& data, const facebook::velox::RowTypePtr& baseSchema);
+
   std::unordered_map<uint32_t, std::string> fnByAnchor_;
   std::vector<ScanSplits> scans_;
+  std::unordered_map<std::string, SharedScanData> sharedScans_;
+  uint32_t sharedScanDrivers_ = 1;
   std::unordered_map<std::string, uint64_t> scanBytes_;  // scan node id -> bytes
   int nameCounter_ = 0;
   int planNodeCounter_ = 0;

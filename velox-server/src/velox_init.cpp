@@ -23,7 +23,12 @@ void InitVelox() {
         facebook::velox::connector::hive::HiveConnectorFactory().newConnector(
             kHiveConnectorId,
             std::make_shared<const facebook::velox::config::ConfigBase>(
-                std::unordered_map<std::string, std::string>{}));
+                std::unordered_map<std::string, std::string>{
+                    // Map requested columns to file columns by NAME, not
+                    // index — required for subset scans (shared-scan
+                    // materialization reads only live columns).
+                    {"hive.use-column-names", "true"},
+                }));
     facebook::velox::connector::registerConnector(hive);
     return true;
   }();

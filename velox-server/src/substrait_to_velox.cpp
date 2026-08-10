@@ -387,6 +387,21 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
     throw std::runtime_error("ReadRel resolved to zero parquet files");
   }
 
+  std::string filesetKey;
+  for (const auto& p : paths) {
+    filesetKey += p;
+    filesetKey += '\n';
+  }
+  if (auto it = sharedScans_.find(filesetKey); it != sharedScans_.end()) {
+    // This file set was materialized once; feed consumers from memory.
+    core::PlanNodePtr node = BuildSharedSubstitute(it->second, rowType);
+    if (r.has_filter()) {
+      node = std::make_shared<core::FilterNode>(
+          NextPlanNodeId(), TranslateExpr(r.filter(), node->outputType()), node);
+    }
+    return ApplyEmit(r.common(), node);
+  }
+
   using namespace facebook::velox::connector::hive;
   auto scanId = NextPlanNodeId();
   auto tableHandle = std::make_shared<HiveTableHandle>(
@@ -403,11 +418,29 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
 
   ScanSplits ss;
   ss.scanNodeId = scanId;
+  AppendRangedSplits(paths, ss);
+  scanBytes_[scanId] = ss.bytes;
+  ss.filesetKey = filesetKey;
+  ss.paths = paths;
+  ss.schema = rowType;
+  scans_.push_back(std::move(ss));
+
+  core::PlanNodePtr node = scan;
+  // Semantic ReadRel filter (rare from Spark, but must apply if present).
+  if (r.has_filter()) {
+    node = std::make_shared<core::FilterNode>(
+        NextPlanNodeId(), TranslateExpr(r.filter(), node->outputType()), node);
+  }
+  return ApplyEmit(r.common(), node);
+}
+
+void SubstraitToVelox::AppendRangedSplits(
+    const std::vector<std::string>& paths, ScanSplits& ss) {
+  using namespace facebook::velox::connector::hive;
   // With multiple drivers, split large files into byte ranges so a single
   // parquet file scans in parallel (the reader assigns row groups by range).
-  // Adaptive target: aim for ~2 splits per driver on mid-size files (profile
-  // evidence: a 646MB file at a fixed 128MB yielded 6 splits, leaving 10 of
-  // 16 scan drivers idle), floored so tiny row groups don't over-fragment.
+  // Adaptive target: ~2 splits per driver, clamped so tiny row groups don't
+  // over-fragment and huge files don't under-parallelize.
   constexpr uint64_t kMinSplitBytes = 16ull << 20;
   constexpr uint64_t kMaxSplitBytes = 128ull << 20;
   const uint64_t targetSplits = 2ull * std::thread::hardware_concurrency();
@@ -418,10 +451,10 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
     } catch (const std::exception&) {
       size = 0;  // unknown size: one whole-file split
     }
+    ss.bytes += size;
     uint64_t splitBytes = std::clamp(
         targetSplits ? size / targetSplits : size, kMinSplitBytes,
         kMaxSplitBytes);
-    scanBytes_[scanId] += size;
     if (parallel_ && size > splitBytes) {
       for (uint64_t off = 0; off < size; off += splitBytes) {
         ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
@@ -433,15 +466,197 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
           kHiveConnectorId, p, dwio::common::FileFormat::PARQUET));
     }
   }
-  scans_.push_back(std::move(ss));
+}
 
-  core::PlanNodePtr node = scan;
-  // Semantic ReadRel filter (rare from Spark, but must apply if present).
-  if (r.has_filter()) {
-    node = std::make_shared<core::FilterNode>(
-        NextPlanNodeId(), TranslateExpr(r.filter(), node->outputType()), node);
+std::pair<core::PlanNodePtr, ScanSplits> SubstraitToVelox::BuildRawScan(
+    const std::vector<std::string>& paths, const RowTypePtr& rowType) {
+  using namespace facebook::velox::connector::hive;
+  auto scanId = NextPlanNodeId();
+  auto tableHandle = std::make_shared<HiveTableHandle>(
+      kHiveConnectorId, "shared_scan_" + scanId, common::SubfieldFilters{},
+      /*remainingFilter=*/nullptr, rowType);
+  connector::ColumnHandleMap assignments;
+  for (uint32_t i = 0; i < rowType->size(); ++i) {
+    assignments[rowType->nameOf(i)] = std::make_shared<HiveColumnHandle>(
+        rowType->nameOf(i), HiveColumnHandle::ColumnType::kRegular,
+        rowType->childAt(i), rowType->childAt(i));
   }
-  return ApplyEmit(r.common(), node);
+  auto scan = std::make_shared<core::TableScanNode>(
+      scanId, rowType, tableHandle, assignments);
+  ScanSplits ss;
+  ss.scanNodeId = scanId;
+  AppendRangedSplits(paths, ss);
+  return {scan, std::move(ss)};
+}
+
+void SubstraitToVelox::SetSharedScans(
+    std::unordered_map<std::string, SharedScanData> shared, uint32_t drivers) {
+  sharedScans_ = std::move(shared);
+  sharedScanDrivers_ = std::max(1u, drivers);
+}
+
+core::PlanNodePtr SubstraitToVelox::BuildSharedSubstitute(
+    const SharedScanData& data, const RowTypePtr& baseSchema) {
+  core::PlanNodePtr node;
+  const char* feed = std::getenv("OFFLOAD_SHARED_SCAN_FEED");
+  if (feed && std::string(feed) == "values") {
+    // Single values feed: one driver replays the vectors; downstream
+    // exchanges (if any) parallelize.
+    node = std::make_shared<core::ValuesNode>(
+        NextPlanNodeId(),
+        std::vector<RowVectorPtr>(data.vectors.begin(), data.vectors.end()));
+  } else {
+    // Chunk the materialized vectors across drivers, feed them through one
+    // hash repartition so downstream pipelines run parallel.
+    size_t n = std::min<size_t>(
+        std::max<size_t>(1, data.vectors.size()), sharedScanDrivers_);
+    std::vector<core::PlanNodePtr> sources;
+    for (size_t c = 0; c < n; ++c) {
+      std::vector<RowVectorPtr> chunk;
+      for (size_t i = c; i < data.vectors.size(); i += n) {
+        chunk.push_back(data.vectors[i]);
+      }
+      sources.push_back(std::make_shared<core::ValuesNode>(
+          NextPlanNodeId(), std::move(chunk)));
+    }
+    std::vector<column_index_t> keyChannels{0};
+    node = std::make_shared<core::LocalPartitionNode>(
+        NextPlanNodeId(), core::LocalPartitionNode::Type::kRepartition,
+        /*scaleWriter=*/false,
+        std::make_shared<exec::HashPartitionFunctionSpec>(
+            data.rowType, std::move(keyChannels)),
+        std::move(sources));
+  }
+
+  // Pad back to the full base schema so substrait's positional field indexing
+  // holds. Dead columns become typed nulls — never referenced downstream by
+  // construction of the liveness union.
+  std::vector<std::string> names;
+  std::vector<core::TypedExprPtr> exprs;
+  for (uint32_t i = 0; i < baseSchema->size(); ++i) {
+    const auto& name = baseSchema->nameOf(i);
+    if (data.rowType->containsChild(name)) {
+      exprs.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+          data.rowType->findChild(name), name));
+    } else {
+      exprs.push_back(std::make_shared<core::ConstantTypedExpr>(
+          baseSchema->childAt(i), Variant::null(baseSchema->childAt(i)->kind())));
+    }
+    names.push_back(name);
+  }
+  return std::make_shared<core::ProjectNode>(
+      NextPlanNodeId(), std::move(names), std::move(exprs), node);
+}
+
+bool SubstraitToVelox::ScanLiveColumns(
+    const core::PlanNodePtr& node,
+    const std::unordered_set<std::string>& liveOut,
+    std::unordered_map<std::string, std::unordered_set<std::string>>& scanLive) {
+  auto exprNames = [](const core::TypedExprPtr& e,
+                      std::unordered_set<std::string>& out) {
+    std::function<void(const core::TypedExprPtr&)> walk =
+        [&](const core::TypedExprPtr& ex) {
+          if (!ex) return;
+          if (auto* fa =
+                  dynamic_cast<const core::FieldAccessTypedExpr*>(ex.get())) {
+            out.insert(fa->name());
+          }
+          for (const auto& in : ex->inputs()) walk(in);
+        };
+    walk(e);
+  };
+  auto keyNames = [](const std::vector<core::FieldAccessTypedExprPtr>& keys,
+                     std::unordered_set<std::string>& out) {
+    for (const auto& k : keys) out.insert(k->name());
+  };
+  auto restrictTo = [](const std::unordered_set<std::string>& s,
+                       const RowTypePtr& t) {
+    std::unordered_set<std::string> r;
+    for (uint32_t i = 0; i < t->size(); ++i) {
+      if (s.count(t->nameOf(i))) r.insert(t->nameOf(i));
+    }
+    return r;
+  };
+
+  if (auto* scan = dynamic_cast<const core::TableScanNode*>(node.get())) {
+    auto& live = scanLive[scan->id()];
+    for (const auto& n : restrictTo(liveOut, scan->outputType())) {
+      live.insert(n);
+    }
+    return true;
+  }
+  if (auto* p = dynamic_cast<const core::ProjectNode*>(node.get())) {
+    std::unordered_set<std::string> liveIn;
+    for (size_t i = 0; i < p->projections().size(); ++i) {
+      if (liveOut.count(p->names()[i])) {
+        exprNames(p->projections()[i], liveIn);
+      }
+    }
+    return ScanLiveColumns(p->sources()[0], liveIn, scanLive);
+  }
+  if (auto* f = dynamic_cast<const core::FilterNode*>(node.get())) {
+    auto liveIn = liveOut;
+    exprNames(f->filter(), liveIn);
+    return ScanLiveColumns(f->sources()[0], liveIn, scanLive);
+  }
+  if (auto* a = dynamic_cast<const core::AggregationNode*>(node.get())) {
+    std::unordered_set<std::string> liveIn;
+    keyNames(a->groupingKeys(), liveIn);
+    for (const auto& agg : a->aggregates()) {
+      exprNames(agg.call, liveIn);
+      if (agg.mask) liveIn.insert(agg.mask->name());
+      keyNames(agg.sortingKeys, liveIn);
+    }
+    return ScanLiveColumns(a->sources()[0], liveIn, scanLive);
+  }
+  if (auto* hj = dynamic_cast<const core::HashJoinNode*>(node.get())) {
+    auto needed = liveOut;
+    keyNames(hj->leftKeys(), needed);
+    keyNames(hj->rightKeys(), needed);
+    exprNames(hj->filter(), needed);
+    return ScanLiveColumns(
+               hj->sources()[0],
+               restrictTo(needed, hj->sources()[0]->outputType()), scanLive) &&
+        ScanLiveColumns(
+               hj->sources()[1],
+               restrictTo(needed, hj->sources()[1]->outputType()), scanLive);
+  }
+  if (auto* nl = dynamic_cast<const core::NestedLoopJoinNode*>(node.get())) {
+    auto needed = liveOut;
+    exprNames(nl->joinCondition(), needed);
+    return ScanLiveColumns(
+               nl->sources()[0],
+               restrictTo(needed, nl->sources()[0]->outputType()), scanLive) &&
+        ScanLiveColumns(
+               nl->sources()[1],
+               restrictTo(needed, nl->sources()[1]->outputType()), scanLive);
+  }
+  if (auto* ob = dynamic_cast<const core::OrderByNode*>(node.get())) {
+    auto liveIn = liveOut;
+    keyNames(ob->sortingKeys(), liveIn);
+    return ScanLiveColumns(ob->sources()[0], liveIn, scanLive);
+  }
+  if (dynamic_cast<const core::LimitNode*>(node.get())) {
+    return ScanLiveColumns(node->sources()[0], liveOut, scanLive);
+  }
+  if (dynamic_cast<const core::LocalPartitionNode*>(node.get())) {
+    // Partition functions reference child columns by CHANNEL (not exposed):
+    // conservatively keep each child's full output live. In plans this
+    // translator emits, exchanges sit above fresh-named projections, so this
+    // never widens a scan's live set.
+    bool ok = true;
+    for (const auto& src : node->sources()) {
+      std::unordered_set<std::string> all;
+      auto t = src->outputType();
+      for (uint32_t i = 0; i < t->size(); ++i) all.insert(t->nameOf(i));
+      ok = ok && ScanLiveColumns(src, all, scanLive);
+    }
+    return ok;
+  }
+  if (dynamic_cast<const core::ValuesNode*>(node.get())) {
+    return true;
+  }
+  return false;  // unknown node kind: caller must not share
 }
 
 core::PlanNodePtr SubstraitToVelox::ApplyEmit(

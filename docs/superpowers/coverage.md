@@ -332,3 +332,14 @@ numbers are in the published benchmark artifact.
 | Q20 | 966 | 810 |
 | Q21 | 13455 | 8778 |
 | Q22 | 693 | 552 |
+
+## Shared-scan materialization experiment (2026-08-10) — negative result
+
+Generic trigger (same file set scanned ≥2× in one plan: Q17 2×, Q18 4×, Q21 3×
+lineitem) with live-column analysis and a memory budget. **Measured: it loses**
+on local NVMe (q21 8.5s → 21.8s at SF10) — parallel columnar decode of the few
+live columns is cheaper than materialize + deep-copy + re-feed. Disabled by
+default; `OFFLOAD_SHARED_SCAN=1` opts in (experimental). Full analysis in the
+spec addendum (`2026-08-10-velox-shared-scan-design.md`). Kept by default:
+name-based parquet column mapping (`hive.use-column-names`) and the
+live-column analysis. SF10 suite total unchanged at ~39.5s.
