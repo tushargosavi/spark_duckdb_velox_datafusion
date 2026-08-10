@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <iostream>
 #include <mutex>
 #include <thread>
 
@@ -13,6 +14,7 @@
 #include "velox_init.hpp"
 
 #include "velox/core/QueryCtx.h"
+#include "velox/exec/PlanNodeStats.h"
 #include "velox/exec/Task.h"
 #include "velox/vector/arrow/Bridge.h"
 
@@ -98,6 +100,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
       while (auto rowVector = task->next()) {
         ARROW_RETURN_NOT_OK(collect(rowVector));
       }
+      if (std::getenv("OFFLOAD_STATS")) {
+        std::cerr << exec::printPlanWithStats(
+                         *translated.root, task->taskStats(), true)
+                  << std::endl;
+      }
     } else {
       std::mutex mu;
       std::exception_ptr consumerError;
@@ -135,6 +142,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
       }
       if (consumerError) {
         std::rethrow_exception(consumerError);
+      }
+      if (std::getenv("OFFLOAD_STATS")) {
+        std::cerr << exec::printPlanWithStats(
+                         *translated.root, task->taskStats(), true)
+                  << std::endl;
       }
     }
 

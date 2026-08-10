@@ -14,11 +14,16 @@
 int main() {
   offload::InitVelox();
   int failures = 0;
+  const char* only = std::getenv("TPCH_ONLY");  // e.g. "q13" to run one query
   for (int i = 1; i <= 22; ++i) {
     char name[8];
     std::snprintf(name, sizeof(name), "q%02d", i);
-    std::string path = std::string(REPO_ROOT) + "/bench/tpch/plans/" + name +
-        ".substrait.json";
+    if (only && std::string(only) != name) continue;
+    const char* plansDir = std::getenv("TPCH_PLANS_DIR");
+    std::string path =
+        (plansDir ? std::string(plansDir)
+                  : std::string(REPO_ROOT) + "/bench/tpch/plans") +
+        "/" + name + ".substrait.json";
     std::ifstream in(path);
     if (!in.good()) {
       std::printf("SWEEP %s SKIP  no dump at %s\n", name, path.c_str());

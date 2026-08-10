@@ -5,6 +5,7 @@
 #include <functional>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 #include "velox_init.hpp"
 
@@ -404,7 +405,12 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
   ss.scanNodeId = scanId;
   // With multiple drivers, split large files into byte ranges so a single
   // parquet file scans in parallel (the reader assigns row groups by range).
-  constexpr uint64_t kSplitBytes = 128ull << 20;
+  // Adaptive target: aim for ~2 splits per driver on mid-size files (profile
+  // evidence: a 646MB file at a fixed 128MB yielded 6 splits, leaving 10 of
+  // 16 scan drivers idle), floored so tiny row groups don't over-fragment.
+  constexpr uint64_t kMinSplitBytes = 16ull << 20;
+  constexpr uint64_t kMaxSplitBytes = 128ull << 20;
+  const uint64_t targetSplits = 2ull * std::thread::hardware_concurrency();
   for (const auto& p : paths) {
     uint64_t size = 0;
     try {
@@ -412,11 +418,15 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
     } catch (const std::exception&) {
       size = 0;  // unknown size: one whole-file split
     }
-    if (parallel_ && size > kSplitBytes) {
-      for (uint64_t off = 0; off < size; off += kSplitBytes) {
+    uint64_t splitBytes = std::clamp(
+        targetSplits ? size / targetSplits : size, kMinSplitBytes,
+        kMaxSplitBytes);
+    scanBytes_[scanId] += size;
+    if (parallel_ && size > splitBytes) {
+      for (uint64_t off = 0; off < size; off += splitBytes) {
         ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
             kHiveConnectorId, p, dwio::common::FileFormat::PARQUET, off,
-            std::min(kSplitBytes, size - off)));
+            std::min(splitBytes, size - off)));
       }
     } else {
       ss.splits.push_back(std::make_shared<HiveConnectorSplit>(
@@ -553,9 +563,14 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
 
   core::PlanNodePtr node;
   if (!parallel_ || anyDistinct) {
-    // Single-step aggregation. With multiple drivers a distinct measure needs
-    // one driver to see all rows, so gather first (upstream stays parallel).
-    core::PlanNodePtr source = anyDistinct ? Gather(pre) : pre;
+    // Single-step aggregation. A distinct measure needs one driver to see all
+    // rows OF A KEY GROUP: with grouping keys, hash-repartition on the keys
+    // keeps every group whole per driver AND keeps downstream parallel; only
+    // a global distinct (no keys) must gather to one driver.
+    core::PlanNodePtr source = pre;
+    if (parallel_ && anyDistinct) {
+      source = keys.empty() ? Gather(pre) : RepartitionByKeys(pre, keys.size());
+    }
     std::vector<std::string> aggNames;
     std::vector<core::AggregationNode::Aggregate> aggs;
     for (auto& m : measures) {
@@ -676,6 +691,21 @@ core::PlanNodePtr SubstraitToVelox::Gather(const core::PlanNodePtr& input) {
       NextPlanNodeId(), std::vector<core::PlanNodePtr>{input});
 }
 
+core::PlanNodePtr SubstraitToVelox::RepartitionByKeys(
+    const core::PlanNodePtr& input, size_t nKeys) {
+  if (!parallel_) return input;
+  std::vector<column_index_t> keyChannels;
+  for (size_t i = 0; i < nKeys; ++i) {
+    keyChannels.push_back(static_cast<column_index_t>(i));
+  }
+  return std::make_shared<core::LocalPartitionNode>(
+      NextPlanNodeId(), core::LocalPartitionNode::Type::kRepartition,
+      /*scaleWriter=*/false,
+      std::make_shared<exec::HashPartitionFunctionSpec>(
+          input->outputType(), std::move(keyChannels)),
+      std::vector<core::PlanNodePtr>{input});
+}
+
 core::PlanNodePtr SubstraitToVelox::RenameIfColliding(
     const core::PlanNodePtr& side, const RowTypePtr& other) {
   auto t = side->outputType();
@@ -718,6 +748,18 @@ core::PlanNodePtr SubstraitToVelox::TranslateCross(const substrait::CrossRel& c)
   auto node = std::make_shared<core::NestedLoopJoinNode>(
       NextPlanNodeId(), left, right, combined);
   return ApplyEmit(c.common(), node);
+}
+
+uint64_t SubstraitToVelox::EstimateBytes(const core::PlanNodePtr& node) const {
+  if (auto* scan = dynamic_cast<const core::TableScanNode*>(node.get())) {
+    auto it = scanBytes_.find(scan->id());
+    return it != scanBytes_.end() ? it->second : 0;
+  }
+  uint64_t total = 0;
+  for (const auto& src : node->sources()) {
+    total += EstimateBytes(src);
+  }
+  return total;
 }
 
 core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
@@ -883,6 +925,30 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
           "unsupported join type: " + std::to_string(j.type()));
   }
   auto outputType = leftOnlyOutput ? lType : combined;
+
+  // Velox builds the hash table on the RIGHT input. Spark's plans routinely
+  // put the big table there (profile evidence: q21 built a 37.9M-row table,
+  // q13 a 14.8M-row one). For symmetric/flippable join types, swap sides when
+  // the left subtree scans fewer bytes, so the smaller side builds. Output
+  // type keeps the original left++right order — Velox resolves output columns
+  // by name from either side, so emit indices stay valid.
+  if (parallel_ && !nullAware && !leftOnlyOutput &&
+      (joinType == core::JoinType::kInner ||
+       joinType == core::JoinType::kLeft ||
+       joinType == core::JoinType::kRight)) {
+    uint64_t lb = EstimateBytes(left);
+    uint64_t rb = EstimateBytes(right);
+    if (lb > 0 && rb > 0 && lb < rb) {
+      std::swap(left, right);
+      std::swap(leftKeys, rightKeys);
+      if (joinType == core::JoinType::kLeft) {
+        joinType = core::JoinType::kRight;
+      } else if (joinType == core::JoinType::kRight) {
+        joinType = core::JoinType::kLeft;
+      }
+    }
+  }
+
   auto node = std::make_shared<core::HashJoinNode>(
       NextPlanNodeId(), joinType, nullAware, leftKeys, rightKeys,
       filter, left, right, outputType);

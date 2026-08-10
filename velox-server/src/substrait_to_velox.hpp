@@ -59,12 +59,21 @@ class SubstraitToVelox {
   // N-to-1 local exchange; identity when !parallel_.
   facebook::velox::core::PlanNodePtr Gather(
       const facebook::velox::core::PlanNodePtr& input);
+  // N-to-N hash exchange on the first `nKeys` output columns; identity when
+  // !parallel_.
+  facebook::velox::core::PlanNodePtr RepartitionByKeys(
+      const facebook::velox::core::PlanNodePtr& input, size_t nKeys);
   facebook::velox::core::PlanNodePtr ApplyEmit(
       const substrait::RelCommon& common,
       const facebook::velox::core::PlanNodePtr& full);
 
+  // Estimated input bytes per subtree (sum of its table scans' file bytes) —
+  // drives hash-join build-side selection.
+  uint64_t EstimateBytes(const facebook::velox::core::PlanNodePtr& node) const;
+
   std::unordered_map<uint32_t, std::string> fnByAnchor_;
   std::vector<ScanSplits> scans_;
+  std::unordered_map<std::string, uint64_t> scanBytes_;  // scan node id -> bytes
   int nameCounter_ = 0;
   int planNodeCounter_ = 0;
   bool parallel_ = true;
