@@ -1,6 +1,7 @@
 mod execute;
 mod plan_service;
 mod rewrite;
+mod rewrite_extract;
 
 use std::net::SocketAddr;
 

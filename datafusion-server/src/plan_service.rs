@@ -69,13 +69,15 @@ impl FlightService for PlanService {
         // Stateless: a fresh session context per request. The complete Substrait
         // plan is carried in the ticket bytes.
         let ctx = SessionContext::new();
-        let batches = execute_substrait(&ctx, ticket.ticket.as_ref())
+        let (plan_schema, batches) = execute_substrait(&ctx, ticket.ticket.as_ref())
             .await
             .map_err(|e| Status::internal(format!("execute substrait: {e}")))?;
 
+        // Batches carry the authoritative runtime schema; the plan-derived one
+        // answers empty results (previously an error: "no result schema").
         let schema = match batches.first() {
             Some(b) => b.schema(),
-            None => return Err(Status::internal("plan produced no result schema")),
+            None => plan_schema,
         };
 
         let input = futures::stream::iter(batches.into_iter().map(Ok::<_, FlightError>));
