@@ -284,3 +284,51 @@ per-request path, Arrow deep-copy, single-driver distinct aggregation). Q21 is
 the hardest query for every engine (~7s DuckDB/DataFusion, 13.5s Velox, 44s
 Spark). Full interactive report (charts + methodology): published artifact
 "TPC-H SF10 — three-engine offload benchmark".
+
+## Velox perf increment — profile-guided fixes (2026-08-10, spec `2026-08-10-velox-perf-gap-design.md`)
+
+Per-operator Task stats (`OFFLOAD_STATS=1`) named the bottlenecks; three fixes,
+each measured individually offline before keeping:
+
+1. **Distinct aggregation: hash-repartition on grouping keys instead of gather**
+   — the gather forced everything downstream (including later join builds) onto
+   one driver. q21 offline 16.7s → 8.6s.
+2. **Adaptive ranged splits** (~2 per driver, 16–128MB clamp) — a fixed 128MB
+   left orders (646MB) at 6 splits and customer (132MB) at 2, idling most scan
+   drivers. q13 5.5s → 1.6s (with fix 1).
+3. **Hash-join build-side selection** by scanned-bytes estimate (inner/left/
+   right; output keeps original column order) — Spark's plans routinely put the
+   big table on Velox's build side (q21 built 37.9M rows, q13 14.8M).
+   q05 4.1s → 1.7s, q09 5.4s → 2.2s.
+
+**Live SF10 result: 62.2s → 42.4s suite total (−32%), geomean 3.1× → 4.3× vs
+Spark; 22/22 `match=true` at SF1 and SF10, serial mode (`VELOX_MAX_DRIVERS=1`)
+still 22/22.** Honest ledger: a few short queries regressed slightly from extra
+split overhead (Q12 +0.7s, Q18 +0.5s); the remaining gap vs DuckDB (27.4s)
+concentrates in multi-pass lineitem shapes (Q17/Q18/Q21). Updated per-query
+numbers are in the published benchmark artifact.
+
+| Query | before ms | after ms |
+|---|---|---|
+| Q01 | 1595 | 1468 |
+| Q02 | 1170 | 778 |
+| Q03 | 2290 | 1347 |
+| Q04 | 1374 | 1491 |
+| Q05 | 5797 | 1753 |
+| Q06 | 518 | 617 |
+| Q07 | 2818 | 2731 |
+| Q08 | 3995 | 1643 |
+| Q09 | 6568 | 2502 |
+| Q10 | 2577 | 1603 |
+| Q11 | 944 | 562 |
+| Q12 | 579 | 1248 |
+| Q13 | 4523 | 1896 |
+| Q14 | 1027 | 953 |
+| Q15 | 1483 | 1561 |
+| Q16 | 495 | 396 |
+| Q17 | 3685 | 3720 |
+| Q18 | 4894 | 5373 |
+| Q19 | 770 | 662 |
+| Q20 | 966 | 810 |
+| Q21 | 13455 | 8778 |
+| Q22 | 693 | 552 |
