@@ -47,6 +47,12 @@ class SubstraitToVelox {
   facebook::velox::core::PlanNodePtr TranslateAggregate(
       const substrait::AggregateRel& agg);
   facebook::velox::core::PlanNodePtr TranslateJoin(const substrait::JoinRel& j);
+  facebook::velox::core::PlanNodePtr TranslateCross(const substrait::CrossRel& c);
+  // Wrap `side` in a rename project when any of its column names collide with
+  // `other` (Velox requires globally unique names across join inputs).
+  facebook::velox::core::PlanNodePtr RenameIfColliding(
+      const facebook::velox::core::PlanNodePtr& side,
+      const facebook::velox::RowTypePtr& other);
   facebook::velox::core::PlanNodePtr ApplyEmit(
       const substrait::RelCommon& common,
       const facebook::velox::core::PlanNodePtr& full);

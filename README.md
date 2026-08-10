@@ -108,3 +108,7 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | filter+project  | ✅     | ✅ | ✅ |
 | aggregate       | ✅     | ✅ | ✅ |
 | join            | ✅     | ✅ | ✅ |
+| TPC-H (22 queries) | 17/22 | 19/22 | **22/22** |
+
+TPC-H per-engine details: `docs/superpowers/coverage.md`. Benchmark runner:
+`TPCH_DIR=../bench/data/sf1 mvn test -Doffload.engines=velox -Dsuites=offload.bench.TpchBenchmarkIT`

@@ -68,6 +68,12 @@ int main() {
     return 1;
   }
 
+  // TPC-H construct regressions (semi join; IN-list) — stable SF1 row counts.
+  auto q04 = run(std::string(REPO_ROOT) + "/bench/tpch/plans/q04.substrait.json");
+  assert(q04->num_rows() == 5);
+  auto q12 = run(std::string(REPO_ROOT) + "/bench/tpch/plans/q12.substrait.json");
+  assert(q12->num_rows() == 2);
+
   std::cout << "agg_join OK" << std::endl;
   return 0;
 }

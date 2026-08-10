@@ -25,14 +25,64 @@ additionally executes the **real dumped TPC-H q06 plan** against SF1 and matches
 the reference revenue (123141078.2283), covering decimal multiply/sum, date
 filters, and `and`/`is_not_null` lowering. The translator covers
 scan/filter/project (incl. `emit` remapping), single-grouping aggregates
-(sum/count/avg/min/max, with post-cast to Spark's declared types), inner/left/
-right/full equi-joins (with join-side renaming on column collisions), sort, and
-limit. Scalar call types resolve through Velox's own function registry because
-Spark's declared decimal types differ from Velox's inference (e.g. multiply:
-DECIMAL(30,4) vs DECIMAL(31,4)). Unsupported constructs (semi/anti joins,
-GROUPING SETS, measure filters, ReadRel projection masks, timestamps beyond the
-type map) fail loudly naming the construct. TPC-H sweep for Velox: not yet
-attempted (next increment).
+(sum/count/avg/min/max incl. `distinct`, with post-cast to Spark's declared
+types), inner/left/right/full/semi/anti equi-joins (with join-side renaming on
+column collisions), null-aware NOT-IN anti joins, cross/theta joins via nested
+loop, sort, and limit. Scalar call types resolve through Velox's own function
+registry because Spark's declared decimal types differ from Velox's inference
+(e.g. multiply: DECIMAL(30,4) vs DECIMAL(31,4)). Unsupported constructs
+(GROUPING SETS, measure filters, ReadRel projection masks, timestamps beyond
+the type map) fail loudly naming the construct.
+
+## Velox — 22 of 22 offload (TPC-H sweep, 2026-08-10)
+
+**Offloaded ✅ (22): every TPC-H query**, with row-level value parity vs Spark
+(`TpchBenchmarkIT`, SF1). Velox is the first backend to clear the full set —
+DuckDB offloads 17, DataFusion 19. Notably Q7/Q8/Q9 (the `extract(YEAR ...)`
+queries that block DataFusion) work because the translator lowers substrait
+`extract` + enum `YEAR` to Velox `year()` itself instead of relying on a
+consumer.
+
+What the sweep added to the translator (see spec
+`2026-08-10-velox-tpch-sweep-design.md`):
+`like`/`starts_with`/`ends_with`/`substr`; `contains` → `strpos > 0`;
+`extract(YEAR)` → `year()`; IN-lists (`singularOrList`) → or-of-eq;
+left-semi/left-anti joins; the null-aware NOT-IN anti pattern
+`or(eq(a,b), is_null(eq(a,b)))` → single-key null-aware anti join;
+`CrossRel` and keyless inner theta joins → nested-loop join;
+`count(distinct)`; decimal type unification for comparisons and CASE
+branches (Spark's coercions are lost when call types re-resolve through
+Velox's registry).
+
+**Timing caveat:** velox-server executes single-threaded (serial `Task::next()`)
+while DuckDB/DataFusion/Spark use all cores — exec times below are not
+core-for-core comparable. Even so, serial Velox beats native Spark wall-clock on
+every query at SF1 (Spark's per-query overhead dominates at this scale).
+
+| Query | Spark ms | Velox exec ms | rows | match |
+|---|---|---|---|---|
+| Q1 | 5067 | 752 | 4 | ✅ |
+| Q2 | 1889 | 356 | 100 | ✅ |
+| Q3 | 1409 | 671 | 10 | ✅ |
+| Q4 | 1409 | 412 | 5 | ✅ |
+| Q5 | 1707 | 1178 | 5 | ✅ |
+| Q6 | 692 | 206 | 1 | ✅ |
+| Q7 | 1731 | 658 | 4 | ✅ |
+| Q8 | 1391 | 989 | 2 | ✅ |
+| Q9 | 2502 | 1387 | 175 | ✅ |
+| Q10 | 1651 | 530 | 20 | ✅ |
+| Q11 | 854 | 242 | 1048 | ✅ |
+| Q12 | 1007 | 207 | 2 | ✅ |
+| Q13 | 1259 | 602 | 42 | ✅ |
+| Q14 | 506 | 339 | 1 | ✅ |
+| Q15 | 935 | 359 | 1 | ✅ |
+| Q16 | 932 | 103 | 18314 | ✅ |
+| Q17 | 1761 | 522 | 1 | ✅ |
+| Q18 | 2236 | 1116 | 57 | ✅ |
+| Q19 | 545 | 232 | 1 | ✅ |
+| Q20 | 912 | 236 | 186 | ✅ |
+| Q21 | 2376 | 2245 | 100 | ✅ |
+| Q22 | 585 | 148 | 7 | ✅ |
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
