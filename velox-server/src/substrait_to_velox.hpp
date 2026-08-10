@@ -26,7 +26,10 @@ struct TranslateResult {
 // std::runtime_error naming the construct.
 class SubstraitToVelox {
  public:
-  SubstraitToVelox() = default;
+  // `parallel` emits exchange-aware shapes (partial/final aggregation, gathers
+  // before sort/limit/distinct-agg) so plans run correctly with multiple
+  // drivers. `false` reproduces the serial single-driver shapes.
+  explicit SubstraitToVelox(bool parallel = true) : parallel_(parallel) {}
 
   TranslateResult Translate(const substrait::Plan& plan);
 
@@ -53,6 +56,9 @@ class SubstraitToVelox {
   facebook::velox::core::PlanNodePtr RenameIfColliding(
       const facebook::velox::core::PlanNodePtr& side,
       const facebook::velox::RowTypePtr& other);
+  // N-to-1 local exchange; identity when !parallel_.
+  facebook::velox::core::PlanNodePtr Gather(
+      const facebook::velox::core::PlanNodePtr& input);
   facebook::velox::core::PlanNodePtr ApplyEmit(
       const substrait::RelCommon& common,
       const facebook::velox::core::PlanNodePtr& full);
@@ -61,6 +67,7 @@ class SubstraitToVelox {
   std::vector<ScanSplits> scans_;
   int nameCounter_ = 0;
   int planNodeCounter_ = 0;
+  bool parallel_ = true;
 };
 
 }  // namespace offload

@@ -13,6 +13,7 @@
 #include "velox/connectors/hive/TableHandle.h"
 #include "velox/dwio/common/Options.h"
 #include "velox/exec/AggregateFunctionRegistry.h"
+#include "velox/exec/HashPartitionFunction.h"
 #include "velox/functions/FunctionRegistry.h"
 
 namespace offload {
@@ -512,34 +513,118 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
     keys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
         preType->childAt(i), preType->nameOf(i)));
   }
-  std::vector<std::string> aggNames;
-  std::vector<core::AggregationNode::Aggregate> aggs;
-  for (auto& m : measures) {
+  auto finalResultType = [&](const MeasureInfo& m) {
+    // Velox's actual result type for this signature; substrait-declared as
+    // fallback if resolution is unavailable.
+    try {
+      return exec::resolveResultType(m.veloxName, m.rawInputTypes);
+    } catch (const std::exception&) {
+      return m.substraitOutType;
+    }
+  };
+  auto argsOf = [&](const MeasureInfo& m) {
     std::vector<core::TypedExprPtr> args;
     for (int c : m.argCols) {
       args.push_back(std::make_shared<core::FieldAccessTypedExpr>(
           preType->childAt(c), preType->nameOf(c)));
     }
-    // Resolve Velox's actual result type for this aggregate signature; fall
-    // back to the substrait-declared type if resolution is unavailable.
-    TypePtr resultType;
-    try {
-      resultType = exec::resolveResultType(m.veloxName, m.rawInputTypes);
-    } catch (const std::exception&) {
-      resultType = m.substraitOutType;
+    return args;
+  };
+
+  bool anyDistinct = false;
+  for (auto& m : measures) anyDistinct |= m.distinct;
+
+  core::PlanNodePtr node;
+  if (!parallel_ || anyDistinct) {
+    // Single-step aggregation. With multiple drivers a distinct measure needs
+    // one driver to see all rows, so gather first (upstream stays parallel).
+    core::PlanNodePtr source = anyDistinct ? Gather(pre) : pre;
+    std::vector<std::string> aggNames;
+    std::vector<core::AggregationNode::Aggregate> aggs;
+    for (auto& m : measures) {
+      core::AggregationNode::Aggregate a;
+      a.call = std::make_shared<core::CallTypedExpr>(
+          finalResultType(m), argsOf(m), m.veloxName);
+      a.rawInputTypes = m.rawInputTypes;
+      a.distinct = m.distinct;
+      aggs.push_back(std::move(a));
+      aggNames.push_back(FreshName());
     }
-    core::AggregationNode::Aggregate a;
-    a.call = std::make_shared<core::CallTypedExpr>(
-        resultType, std::move(args), m.veloxName);
-    a.rawInputTypes = m.rawInputTypes;
-    a.distinct = m.distinct;
-    aggs.push_back(std::move(a));
-    aggNames.push_back(FreshName());
+    node = std::make_shared<core::AggregationNode>(
+        NextPlanNodeId(), core::AggregationNode::Step::kSingle, keys,
+        std::vector<core::FieldAccessTypedExprPtr>{}, aggNames, aggs,
+        /*ignoreNullKeys=*/false, /*noGroupsSpanBatches=*/false, source);
+  } else {
+    // Partial per driver -> local exchange on the keys -> final. The node's
+    // declared output type comes from Aggregate.call->type(), so partial calls
+    // are typed with the aggregate's intermediate type.
+    std::vector<std::string> partialNames;
+    std::vector<core::AggregationNode::Aggregate> partialAggs;
+    for (auto& m : measures) {
+      TypePtr interType;
+      try {
+        interType = exec::resolveIntermediateType(m.veloxName, m.rawInputTypes);
+      } catch (const std::exception& e) {
+        throw std::runtime_error(
+            "no intermediate type for aggregate " + m.veloxName + ": " +
+            e.what());
+      }
+      core::AggregationNode::Aggregate a;
+      a.call = std::make_shared<core::CallTypedExpr>(
+          interType, argsOf(m), m.veloxName);
+      a.rawInputTypes = m.rawInputTypes;
+      partialAggs.push_back(std::move(a));
+      partialNames.push_back(FreshName());
+    }
+    auto partial = std::make_shared<core::AggregationNode>(
+        NextPlanNodeId(), core::AggregationNode::Step::kPartial, keys,
+        std::vector<core::FieldAccessTypedExprPtr>{}, partialNames, partialAggs,
+        /*ignoreNullKeys=*/false, /*noGroupsSpanBatches=*/false, pre);
+
+    core::PlanNodePtr exchange;
+    if (keys.empty()) {
+      exchange = core::LocalPartitionNode::gather(
+          NextPlanNodeId(), std::vector<core::PlanNodePtr>{partial});
+    } else {
+      std::vector<column_index_t> keyChannels;
+      for (uint32_t i = 0; i < keys.size(); ++i) {
+        keyChannels.push_back(i);
+      }
+      exchange = std::make_shared<core::LocalPartitionNode>(
+          NextPlanNodeId(), core::LocalPartitionNode::Type::kRepartition,
+          /*scaleWriter=*/false,
+          std::make_shared<exec::HashPartitionFunctionSpec>(
+              partial->outputType(), std::move(keyChannels)),
+          std::vector<core::PlanNodePtr>{partial});
+    }
+    auto exType = exchange->outputType();
+
+    std::vector<core::FieldAccessTypedExprPtr> finalKeys;
+    for (uint32_t i = 0; i < keys.size(); ++i) {
+      finalKeys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+          exType->childAt(i), exType->nameOf(i)));
+    }
+    std::vector<std::string> finalNames;
+    std::vector<core::AggregationNode::Aggregate> finalAggs;
+    for (size_t i = 0; i < measures.size(); ++i) {
+      auto& m = measures[i];
+      auto col = static_cast<uint32_t>(keys.size() + i);
+      core::AggregationNode::Aggregate a;
+      a.call = std::make_shared<core::CallTypedExpr>(
+          finalResultType(m),
+          std::vector<core::TypedExprPtr>{
+              std::make_shared<core::FieldAccessTypedExpr>(
+                  exType->childAt(col), exType->nameOf(col))},
+          m.veloxName);
+      a.rawInputTypes = m.rawInputTypes;
+      finalAggs.push_back(std::move(a));
+      finalNames.push_back(FreshName());
+    }
+    node = std::make_shared<core::AggregationNode>(
+        NextPlanNodeId(), core::AggregationNode::Step::kFinal, finalKeys,
+        std::vector<core::FieldAccessTypedExprPtr>{}, finalNames, finalAggs,
+        /*ignoreNullKeys=*/false, /*noGroupsSpanBatches=*/false, exchange);
   }
-  core::PlanNodePtr node = std::make_shared<core::AggregationNode>(
-      NextPlanNodeId(), core::AggregationNode::Step::kSingle, keys,
-      std::vector<core::FieldAccessTypedExprPtr>{}, aggNames, aggs,
-      /*ignoreNullKeys=*/false, /*noGroupsSpanBatches=*/false, pre);
 
   // Cast aggregate outputs to the substrait-declared types where they differ
   // (e.g. decimal sum/avg widening), so the wire schema matches Spark's.
@@ -566,6 +651,12 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
         NextPlanNodeId(), std::move(postNames), std::move(postExprs), node);
   }
   return ApplyEmit(agg.common(), node);
+}
+
+core::PlanNodePtr SubstraitToVelox::Gather(const core::PlanNodePtr& input) {
+  if (!parallel_) return input;
+  return core::LocalPartitionNode::gather(
+      NextPlanNodeId(), std::vector<core::PlanNodePtr>{input});
 }
 
 core::PlanNodePtr SubstraitToVelox::RenameIfColliding(
@@ -819,7 +910,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
       return TranslateCross(r.cross());
     case substrait::Rel::kSort: {
       const auto& s = r.sort();
-      auto input = TranslateRel(s.input());
+      auto input = Gather(TranslateRel(s.input()));
       auto inType = input->outputType();
       std::vector<core::FieldAccessTypedExprPtr> keys;
       std::vector<core::SortOrder> orders;
@@ -853,7 +944,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
     }
     case substrait::Rel::kFetch: {
       const auto& f = r.fetch();
-      auto input = TranslateRel(f.input());
+      auto input = Gather(TranslateRel(f.input()));
       int64_t count = f.count() < 0 ? std::numeric_limits<int64_t>::max()
                                     : f.count();
       core::PlanNodePtr node = std::make_shared<core::LimitNode>(
