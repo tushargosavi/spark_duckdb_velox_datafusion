@@ -121,7 +121,7 @@ derived tables (Q7).
 | Q21 | `Unsupported join type` | `EXISTS`/`NOT EXISTS` → semi/anti-join |
 | Q22 | `Unsupported join type` | `NOT EXISTS` → anti-join + correlated scalar subquery |
 
-### DataFusion — 19 of 22 offload
+### DataFusion — 19 of 22 offload (historical; 22/22 since 2026-08-10 — see root-cause notes)
 
 **Offloaded ✅ (19):** Q1, Q2, Q3, Q4, Q5, Q6, Q10, Q11, Q12, Q13, Q14, Q15, Q16,
 Q17, Q18, Q19, Q20, Q21, Q22.
@@ -147,16 +147,16 @@ Same harness (`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf10`), one engine per
 run, all engines multi-core (Velox parallel with 16 drivers). Values verified
 row-for-row vs Spark for every `exec` cell shown.
 
-**Offload counts at SF10:** Velox **22/22** · DuckDB **20/22** · DataFusion **18/22**
+**Offload counts at SF10:** Velox **22/22** · DuckDB **20/22** · DataFusion **22/22** (after the 2026-08-10 datafusion-server fixes below; 18/22 before)
 
 - DuckDB now offloads Q11/Q15/Q16 (the 2026-06 `aeda64f` SQL rewrites removed
   the Subquery expressions that blocked it at SF1 — the "17 of 22" section
   above is the historical pre-rewrite record). Its two SF10 gaps: **Q21 hung**
   (no result after 60+ min through `from_substrait`; server killed) and **Q22
   unmeasured** (same server kill; Q22 also failed at SF1).
-- DataFusion gaps: Q7/Q8/Q9 (`extract(YEAR)`, as at SF1) and **Q11** — at SF10
-  the query returns 0 rows and the engine reports `plan produced no result
-  schema` (empty-result schema derivation, engine-side).
+- DataFusion's four gaps (Q7/Q8/Q9 `extract`, Q11 empty-result schema) are
+  **fixed** by the datafusion-server rewrites described in the root-cause notes
+  below; re-verified 22/22 at SF1 and SF10 with value parity.
 - Velox: no gaps; all 22 match.
 
 | Query | Spark ms | Velox ms | DuckDB ms | DataFusion ms |
@@ -167,11 +167,11 @@ row-for-row vs Spark for every `exec` cell shown.
 | Q4 | 5625 | 1303 | 902 | 320 |
 | Q5 | 10386 | 5612 | 1033 | 1673 |
 | Q6 | 1514 | 565 | 337 | 436 |
-| Q7 | 8706 | 2667 | 1481 | — |
-| Q8 | 4932 | 3810 | 1331 | — |
-| Q9 | 8232 | 6411 | 1615 | — |
+| Q7 | 8706 | 2667 | 1481 | 2581 |
+| Q8 | 4932 | 3810 | 1331 | 1911 |
+| Q9 | 8232 | 6411 | 1615 | 3256 |
 | Q10 | 5775 | 2483 | 1064 | 2841 |
-| Q11 | 1304 | 884 | 217 | — |
+| Q11 | 1304 | 884 | 217 | 339 |
 | Q12 | 3273 | 537 | 522 | 479 |
 | Q13 | 5385 | 4461 | 992 | 892 |
 | Q14 | 2461 | 1018 | 661 | 586 |
@@ -193,3 +193,43 @@ native Spark; DuckDB is the raw-speed leader on most heavy join/agg queries
 (Q5, Q9, Q13); DataFusion sits between them with strong showings on Q4/Q16/Q22.
 The Velox path also pays a per-request statelessness cost (fresh task, arrow
 deep-copy) that the embedded DuckDB C-API path does not.
+
+## Root-cause notes: the remaining engine gaps (2026-08-10 debug session)
+
+### DuckDB Q21 "hang" — quadratic nested-loop semi/anti joins
+
+`EXPLAIN SELECT * FROM from_substrait_json(<q21 plan>)` against the vendored
+DuckDB 1.4.3 + substrait extension shows the EXISTS/NOT-EXISTS joins compiled
+as **`BLOCKWISE_NL_JOIN` (SEMI / ANTI)** with the full compound condition
+(`l_orderkey` equality AND `l_suppkey` inequality) evaluated as a generic
+predicate. The consumer does not split the conjunction into hash-join
+equi-keys + residual filter, so the planner falls back to a blockwise nested
+loop over ~240K x ~6M rows at SF1 (~10^12 comparisons; a 90s-timeout probe
+confirms non-completion) and ~10^14 at SF10 — effectively non-terminating.
+It is not a deadlock; it is complexity.
+
+Notes:
+- The June "Unsupported join type" record is stale: the current extension
+  *accepts* semi/anti join types — it just plans them pathologically when the
+  condition is compound. (Q22's anti join has a single equi-key and works.)
+- The fix belongs upstream in `substrait-io/duckdb-substrait-extension`
+  (decompose join conditions the way this repo's Velox translator does —
+  see `splitConjuncts` in `velox-server/src/substrait_to_velox.cpp`).
+- Repo-side alternative if desired: rewrite `bench/tpch/q21.sql` to the
+  classic aggregation form (count suppliers / late suppliers per order),
+  the same engine-compat route already taken for Q11/Q15/Q22 in `aeda64f`.
+
+### DataFusion Q7/Q8/Q9 + Q11 — fixed in datafusion-server
+
+- **Q7/Q8/Q9**: `datafusion-substrait` 54 rejects *any* enum function argument
+  (`from_substrait_func_args`: "Function argument non-Value type not
+  supported") — and substrait-spark encodes `EXTRACT(YEAR FROM x)` with an
+  enum `"YEAR"` argument. It also has no `extract` name mapping. New
+  `rewrite_extract.rs` pass renames `extract:*` declarations to `date_part:*`
+  and converts enum args to literal strings before consumption; DataFusion's
+  own `date_part('YEAR', x)` computes the same value.
+- **Q11 (SF10)**: our `plan_service.rs` derived the Flight schema from the
+  first record batch; Q11 legitimately returns zero rows at SF10 (its fixed
+  `0.0001` fraction threshold scales with SF), so the server errored with
+  "plan produced no result schema". `execute_substrait` now also returns the
+  DataFrame's schema, used when the batch list is empty.
