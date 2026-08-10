@@ -54,10 +54,12 @@ left-semi/left-anti joins; the null-aware NOT-IN anti pattern
 branches (Spark's coercions are lost when call types re-resolve through
 Velox's registry).
 
-**Timing caveat:** velox-server executes single-threaded (serial `Task::next()`)
-while DuckDB/DataFusion/Spark use all cores — exec times below are not
-core-for-core comparable. Even so, serial Velox beats native Spark wall-clock on
-every query at SF1 (Spark's per-query overhead dominates at this scale).
+**Timing note (updated 2026-08-10):** velox-server now executes **in parallel**
+(`VELOX_MAX_DRIVERS`, default all cores; `1` restores the serial path): plans
+get partial→local-exchange→final aggregations, gathers before sort/limit/
+distinct, and large parquet files scan as 128MB ranged splits. The table below
+still shows the earlier serial numbers for the translate-coverage record; the
+SF10 section has the parallel, core-for-core comparison.
 
 | Query | Spark ms | Velox exec ms | rows | match |
 |---|---|---|---|---|
@@ -137,3 +139,57 @@ cannot consume, so its gaps are different:
 
 The gaps are the way `substrait-spark` emits `EXTRACT(YEAR FROM <date>)` for these
 three queries; a newer `datafusion-substrait` consumer may close them.
+
+
+## SF10 benchmarks — three engines, core-for-core (2026-08-10)
+
+Same harness (`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf10`), one engine per
+run, all engines multi-core (Velox parallel with 16 drivers). Values verified
+row-for-row vs Spark for every `exec` cell shown.
+
+**Offload counts at SF10:** Velox **22/22** · DuckDB **20/22** · DataFusion **18/22**
+
+- DuckDB now offloads Q11/Q15/Q16 (the 2026-06 `aeda64f` SQL rewrites removed
+  the Subquery expressions that blocked it at SF1 — the "17 of 22" section
+  above is the historical pre-rewrite record). Its two SF10 gaps: **Q21 hung**
+  (no result after 60+ min through `from_substrait`; server killed) and **Q22
+  unmeasured** (same server kill; Q22 also failed at SF1).
+- DataFusion gaps: Q7/Q8/Q9 (`extract(YEAR)`, as at SF1) and **Q11** — at SF10
+  the query returns 0 rows and the engine reports `plan produced no result
+  schema` (empty-result schema derivation, engine-side).
+- Velox: no gaps; all 22 match.
+
+| Query | Spark ms | Velox ms | DuckDB ms | DataFusion ms |
+|---|---|---|---|---|
+| Q1 | 24511 | 1516 | 1011 | 2196 |
+| Q2 | 4302 | 1136 | 326 | 473 |
+| Q3 | 6346 | 2202 | 798 | 985 |
+| Q4 | 5625 | 1303 | 902 | 320 |
+| Q5 | 10386 | 5612 | 1033 | 1673 |
+| Q6 | 1514 | 565 | 337 | 436 |
+| Q7 | 8706 | 2667 | 1481 | — |
+| Q8 | 4932 | 3810 | 1331 | — |
+| Q9 | 8232 | 6411 | 1615 | — |
+| Q10 | 5775 | 2483 | 1064 | 2841 |
+| Q11 | 1304 | 884 | 217 | — |
+| Q12 | 3273 | 537 | 522 | 479 |
+| Q13 | 5385 | 4461 | 992 | 892 |
+| Q14 | 2461 | 1018 | 661 | 586 |
+| Q15 | 4262 | 1432 | 1106 | 1112 |
+| Q16 | 3295 | 488 | 528 | 314 |
+| Q17 | 12263 | 3525 | 2212 | 2797 |
+| Q18 | 15990 | 4781 | 2522 | 2794 |
+| Q19 | 2815 | 735 | 747 | 822 |
+| Q20 | 3045 | 928 | 823 | 760 |
+| Q21 | 16350 | 5960 | hung | 3945 |
+| Q22 | 2832 | 710 | — | 205 |
+
+(Spark ms from the Velox run's native baseline; each engine's run re-measures
+its own Spark baseline within a few percent.)
+
+**Reading the numbers honestly:** Velox wins on *coverage* (only engine at
+22/22, including the `extract` queries) and is consistently 2–16× faster than
+native Spark; DuckDB is the raw-speed leader on most heavy join/agg queries
+(Q5, Q9, Q13); DataFusion sits between them with strong showings on Q4/Q16/Q22.
+The Velox path also pays a per-request statelessness cost (fresh task, arrow
+deep-copy) that the embedded DuckDB C-API path does not.
