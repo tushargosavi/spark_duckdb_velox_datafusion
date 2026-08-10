@@ -39,6 +39,11 @@ void SubstraitToVelox::LoadFunctions(const substrait::Plan& plan) {
       {"is_not_null", "__is_not_null"},  // lowered to not(is_null(x))
       {"sum", "sum"},        {"count", "count"},    {"avg", "avg"},
       {"min", "min"},        {"max", "max"},
+      {"like", "like"},      {"starts_with", "starts_with"},
+      {"ends_with", "ends_with"},
+      {"substring", "substr"},
+      {"contains", "__contains"},   // lowered to gt(strpos(x, s), 0)
+      {"extract", "__extract"},     // enum component; YEAR -> year(x)
   };
   for (const auto& ext : plan.extensions()) {
     if (!ext.has_extension_function()) continue;
@@ -157,6 +162,23 @@ std::string stripFileScheme(const std::string& uri) {
   return uri.rfind(p, 0) == 0 ? uri.substr(p.size()) : uri;
 }
 
+// Spark-style common type for two decimals: max integer digits + max scale,
+// capped at 38. Used to unify comparison args and CASE branches, where the
+// producer's coercions were lost by re-resolving types through Velox.
+TypePtr commonDecimalType(const TypePtr& a, const TypePtr& b) {
+  auto [p1, s1] = getDecimalPrecisionScale(*a);
+  auto [p2, s2] = getDecimalPrecisionScale(*b);
+  int s = std::max<int>(s1, s2);
+  int ip = std::max<int>(p1 - s1, p2 - s2);
+  int p = std::min(38, ip + s);
+  return DECIMAL(p, s);
+}
+
+core::TypedExprPtr castTo(const core::TypedExprPtr& e, const TypePtr& t) {
+  if (e->type()->equivalent(*t)) return e;
+  return std::make_shared<core::CastTypedExpr>(t, e, false);
+}
+
 }  // namespace
 
 core::TypedExprPtr SubstraitToVelox::TranslateExpr(
@@ -184,17 +206,62 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
       const auto& sf = e.scalar_function();
       auto name = VeloxFunctionName(sf.function_reference());
       std::vector<core::TypedExprPtr> args;
+      std::vector<std::string> enumArgs;
       for (const auto& a : sf.arguments()) {
+        if (a.has_enum_()) {
+          enumArgs.push_back(a.enum_());
+          continue;
+        }
         if (!a.has_value()) {
           throw std::runtime_error("non-value function argument unsupported");
         }
         args.push_back(TranslateExpr(a.value(), input));
+      }
+      if (name == "__contains") {
+        auto strpos = std::make_shared<core::CallTypedExpr>(
+            BIGINT(), std::vector<core::TypedExprPtr>{args.at(0), args.at(1)},
+            "strpos");
+        return std::make_shared<core::CallTypedExpr>(
+            BOOLEAN(),
+            std::vector<core::TypedExprPtr>{
+                strpos,
+                std::make_shared<core::ConstantTypedExpr>(
+                    BIGINT(), variant(static_cast<int64_t>(0)))},
+            "gt");
+      }
+      if (name == "__extract") {
+        if (enumArgs.size() != 1 || args.size() != 1) {
+          throw std::runtime_error("extract: expected one enum + one value arg");
+        }
+        if (enumArgs[0] != "YEAR") {
+          throw std::runtime_error(
+              "extract component not supported: " + enumArgs[0]);
+        }
+        auto yearType =
+            resolveFunctionOrCallableSpecialForm("year", {args.at(0)->type()});
+        if (!yearType) {
+          throw std::runtime_error("velox has no year() for this input type");
+        }
+        return std::make_shared<core::CallTypedExpr>(
+            yearType, std::vector<core::TypedExprPtr>{args.at(0)}, "year");
       }
       if (name == "__is_not_null") {
         auto isNull = std::make_shared<core::CallTypedExpr>(
             BOOLEAN(), std::vector<core::TypedExprPtr>{args.at(0)}, "is_null");
         return std::make_shared<core::CallTypedExpr>(
             BOOLEAN(), std::vector<core::TypedExprPtr>{isNull}, "not");
+      }
+      // Velox decimal comparisons require both sides to have identical
+      // precision/scale; Spark compares mixed decimals directly. Unify.
+      static const std::unordered_map<std::string, bool> kComparisons = {
+          {"eq", true}, {"neq", true}, {"lt", true},
+          {"lte", true}, {"gt", true}, {"gte", true}};
+      if (kComparisons.count(name) && args.size() == 2 &&
+          args[0]->type()->isDecimal() && args[1]->type()->isDecimal() &&
+          !args[0]->type()->equivalent(*args[1]->type())) {
+        auto common = commonDecimalType(args[0]->type(), args[1]->type());
+        args[0] = castTo(args[0], common);
+        args[1] = castTo(args[1], common);
       }
       // Velox validates a call's declared type against its own inference
       // (e.g. decimal multiply: Spark says DECIMAL(30,4), Velox DECIMAL(31,4)),
@@ -216,6 +283,25 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
           TranslateType(e.cast().type()),
           TranslateExpr(e.cast().input(), input),
           false /*isTryCast*/);
+    case substrait::Expression::kSingularOrList: {
+      const auto& sol = e.singular_or_list();
+      auto value = TranslateExpr(sol.value(), input);
+      if (sol.options_size() == 0) {
+        throw std::runtime_error("IN-list with no options");
+      }
+      core::TypedExprPtr result = nullptr;
+      for (const auto& opt : sol.options()) {
+        auto eq = std::make_shared<core::CallTypedExpr>(
+            BOOLEAN(),
+            std::vector<core::TypedExprPtr>{value, TranslateExpr(opt, input)},
+            "eq");
+        result = result ? std::make_shared<core::CallTypedExpr>(
+                              BOOLEAN(),
+                              std::vector<core::TypedExprPtr>{result, eq}, "or")
+                        : core::TypedExprPtr(eq);
+      }
+      return result;
+    }
     case substrait::Expression::kIfThen: {
       const auto& it = e.if_then();
       // Lower to nested if(cond, then, else).
@@ -227,6 +313,19 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
         if (!elseExpr) {
           elseExpr = std::make_shared<core::ConstantTypedExpr>(
               then->type(), Variant::null(then->type()->kind()));
+        }
+        // Branch types can drift after Velox re-resolution (e.g. decimal
+        // precision); Velox requires identical then/else types.
+        if (!then->type()->equivalent(*elseExpr->type())) {
+          if (then->type()->isDecimal() && elseExpr->type()->isDecimal()) {
+            auto common = commonDecimalType(then->type(), elseExpr->type());
+            then = castTo(then, common);
+            elseExpr = castTo(elseExpr, common);
+          } else {
+            throw std::runtime_error(
+                "CASE branch type mismatch: " + then->type()->toString() +
+                " vs " + elseExpr->type()->toString());
+          }
         }
         elseExpr = std::make_shared<core::CallTypedExpr>(
             then->type(),
@@ -372,6 +471,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
     std::vector<int> argCols;  // indices into pre-project output
     std::vector<TypePtr> rawInputTypes;
     TypePtr substraitOutType;
+    bool distinct = false;
   };
   std::vector<MeasureInfo> measures;
   for (const auto& m : agg.measures()) {
@@ -382,6 +482,18 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
     MeasureInfo info;
     info.veloxName = VeloxFunctionName(fn.function_reference());
     info.substraitOutType = TranslateType(fn.output_type());
+    switch (fn.invocation()) {
+      case substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT:
+        info.distinct = true;
+        break;
+      case substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL:
+      case substrait::AggregateFunction::AGGREGATION_INVOCATION_UNSPECIFIED:
+        break;
+      default:
+        throw std::runtime_error(
+            "unsupported aggregate invocation: " +
+            std::to_string(fn.invocation()));
+    }
     for (const auto& a : fn.arguments()) {
       auto e = TranslateExpr(a.value(), inType);
       info.rawInputTypes.push_back(e->type());
@@ -420,6 +532,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
     a.call = std::make_shared<core::CallTypedExpr>(
         resultType, std::move(args), m.veloxName);
     a.rawInputTypes = m.rawInputTypes;
+    a.distinct = m.distinct;
     aggs.push_back(std::move(a));
     aggNames.push_back(FreshName());
   }
@@ -455,33 +568,54 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
   return ApplyEmit(agg.common(), node);
 }
 
+core::PlanNodePtr SubstraitToVelox::RenameIfColliding(
+    const core::PlanNodePtr& side, const RowTypePtr& other) {
+  auto t = side->outputType();
+  bool collision = false;
+  for (uint32_t i = 0; i < t->size(); ++i) {
+    if (other->containsChild(t->nameOf(i))) {
+      collision = true;
+      break;
+    }
+  }
+  if (!collision) return side;
+  std::vector<std::string> names;
+  std::vector<core::TypedExprPtr> exprs;
+  for (uint32_t i = 0; i < t->size(); ++i) {
+    exprs.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+        t->childAt(i), t->nameOf(i)));
+    names.push_back(FreshName());
+  }
+  return std::make_shared<core::ProjectNode>(
+      NextPlanNodeId(), std::move(names), std::move(exprs), side);
+}
+
+core::PlanNodePtr SubstraitToVelox::TranslateCross(const substrait::CrossRel& c) {
+  auto left = TranslateRel(c.left());
+  auto right = TranslateRel(c.right());
+  right = RenameIfColliding(right, left->outputType());
+  auto lType = left->outputType();
+  auto rType = right->outputType();
+  std::vector<std::string> allNames;
+  std::vector<TypePtr> allTypes;
+  for (uint32_t i = 0; i < lType->size(); ++i) {
+    allNames.push_back(lType->nameOf(i));
+    allTypes.push_back(lType->childAt(i));
+  }
+  for (uint32_t i = 0; i < rType->size(); ++i) {
+    allNames.push_back(rType->nameOf(i));
+    allTypes.push_back(rType->childAt(i));
+  }
+  auto combined = ROW(std::move(allNames), std::move(allTypes));
+  auto node = std::make_shared<core::NestedLoopJoinNode>(
+      NextPlanNodeId(), left, right, combined);
+  return ApplyEmit(c.common(), node);
+}
+
 core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
   auto left = TranslateRel(j.left());
   auto right = TranslateRel(j.right());
-
-  // Velox requires globally unique column names across both join sides.
-  {
-    auto lType = left->outputType();
-    auto rType = right->outputType();
-    bool collision = false;
-    for (uint32_t i = 0; i < rType->size(); ++i) {
-      if (lType->containsChild(rType->nameOf(i))) {
-        collision = true;
-        break;
-      }
-    }
-    if (collision) {
-      std::vector<std::string> names;
-      std::vector<core::TypedExprPtr> exprs;
-      for (uint32_t i = 0; i < rType->size(); ++i) {
-        exprs.push_back(std::make_shared<core::FieldAccessTypedExpr>(
-            rType->childAt(i), rType->nameOf(i)));
-        names.push_back(FreshName());
-      }
-      right = std::make_shared<core::ProjectNode>(
-          NextPlanNodeId(), std::move(names), std::move(exprs), right);
-    }
-  }
+  right = RenameIfColliding(right, left->outputType());
 
   auto lType = left->outputType();
   auto rType = right->outputType();
@@ -502,6 +636,58 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
   // Split the condition into equi-key pairs and a residual filter.
   std::vector<core::FieldAccessTypedExprPtr> leftKeys, rightKeys;
   std::vector<core::TypedExprPtr> residual;
+  bool nullAware = false;
+
+  // Spark rewrites NOT IN into a LEFT_ANTI whose condition is
+  //   or(eq(a, b), is_null(eq(a, b)))
+  // — a null-aware anti join over one key pair. Detect that exact shape.
+  auto matchNullAwareAnti = [&](const substrait::Expression& e) -> bool {
+    if (!e.has_scalar_function()) return false;
+    const auto& orFn = e.scalar_function();
+    if (VeloxFunctionName(orFn.function_reference()) != "or" ||
+        orFn.arguments_size() != 2) {
+      return false;
+    }
+    const auto& eqSide = orFn.arguments(0).value();
+    const auto& nullSide = orFn.arguments(1).value();
+    if (!eqSide.has_scalar_function() || !nullSide.has_scalar_function()) {
+      return false;
+    }
+    const auto& eqFn = eqSide.scalar_function();
+    if (VeloxFunctionName(eqFn.function_reference()) != "eq" ||
+        eqFn.arguments_size() != 2 ||
+        !eqFn.arguments(0).value().has_selection() ||
+        !eqFn.arguments(1).value().has_selection()) {
+      return false;
+    }
+    const auto& inFn = nullSide.scalar_function();
+    if (VeloxFunctionName(inFn.function_reference()) != "is_null" ||
+        inFn.arguments_size() != 1) {
+      return false;
+    }
+    std::string eqBytes, innerBytes;
+    eqSide.SerializeToString(&eqBytes);
+    inFn.arguments(0).value().SerializeToString(&innerBytes);
+    if (eqBytes != innerBytes) return false;
+
+    int f0 = eqFn.arguments(0).value().selection()
+                 .direct_reference().struct_field().field();
+    int f1 = eqFn.arguments(1).value().selection()
+                 .direct_reference().struct_field().field();
+    int nLeft = static_cast<int>(lType->size());
+    if ((f0 < nLeft) == (f1 < nLeft)) return false;
+    int lf = f0 < nLeft ? f0 : f1;
+    int rf = (f0 < nLeft ? f1 : f0) - nLeft;
+    leftKeys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+        lType->childAt(lf), lType->nameOf(lf)));
+    rightKeys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+        rType->childAt(rf), rType->nameOf(rf)));
+    return true;
+  };
+  if (j.type() == substrait::JoinRel::JOIN_TYPE_LEFT_ANTI &&
+      j.has_expression() && matchNullAwareAnti(j.expression())) {
+    nullAware = true;
+  }
   std::function<void(const substrait::Expression&)> splitConjuncts =
       [&](const substrait::Expression& e) {
         if (e.has_scalar_function()) {
@@ -534,14 +720,11 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
         }
         residual.push_back(TranslateExpr(e, combined));
       };
-  if (j.has_expression()) {
+  if (j.has_expression() && !nullAware) {
     splitConjuncts(j.expression());
   }
   if (j.has_post_join_filter()) {
     residual.push_back(TranslateExpr(j.post_join_filter(), combined));
-  }
-  if (leftKeys.empty()) {
-    throw std::runtime_error("join without equi-keys not supported yet");
   }
   core::TypedExprPtr filter = nullptr;
   for (auto& rexpr : residual) {
@@ -551,7 +734,21 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
                     : rexpr;
   }
 
+  if (leftKeys.empty()) {
+    // Theta join (e.g. scalar-subquery comparison): nested loop with the
+    // whole condition. Only inner shape appears in our plans.
+    if (j.type() != substrait::JoinRel::JOIN_TYPE_INNER) {
+      throw std::runtime_error(
+          "non-inner join without equi-keys not supported: type " +
+          std::to_string(j.type()));
+    }
+    auto node = std::make_shared<core::NestedLoopJoinNode>(
+        NextPlanNodeId(), core::JoinType::kInner, filter, left, right, combined);
+    return ApplyEmit(j.common(), node);
+  }
+
   core::JoinType joinType;
+  bool leftOnlyOutput = false;
   switch (j.type()) {
     case substrait::JoinRel::JOIN_TYPE_INNER:
       joinType = core::JoinType::kInner;
@@ -565,13 +762,22 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
     case substrait::JoinRel::JOIN_TYPE_OUTER:
       joinType = core::JoinType::kFull;
       break;
+    case substrait::JoinRel::JOIN_TYPE_LEFT_SEMI:
+      joinType = core::JoinType::kLeftSemiFilter;
+      leftOnlyOutput = true;
+      break;
+    case substrait::JoinRel::JOIN_TYPE_LEFT_ANTI:
+      joinType = core::JoinType::kAnti;  // nullAware=false: NOT-EXISTS shape
+      leftOnlyOutput = true;
+      break;
     default:
       throw std::runtime_error(
           "unsupported join type: " + std::to_string(j.type()));
   }
+  auto outputType = leftOnlyOutput ? lType : combined;
   auto node = std::make_shared<core::HashJoinNode>(
-      NextPlanNodeId(), joinType, /*nullAware=*/false, leftKeys, rightKeys,
-      filter, left, right, combined);
+      NextPlanNodeId(), joinType, nullAware, leftKeys, rightKeys,
+      filter, left, right, outputType);
   return ApplyEmit(j.common(), node);
 }
 
@@ -609,6 +815,8 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
       return TranslateAggregate(r.aggregate());
     case substrait::Rel::kJoin:
       return TranslateJoin(r.join());
+    case substrait::Rel::kCross:
+      return TranslateCross(r.cross());
     case substrait::Rel::kSort: {
       const auto& s = r.sort();
       auto input = TranslateRel(s.input());

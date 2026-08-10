@@ -93,3 +93,8 @@ add_test(NAME agg_join COMMAND test_agg_join)
 foreach(t ${TEST_TARGETS})
   target_compile_options(${t} PRIVATE -UNDEBUG)
 endforeach()
+
+# Offline TPC-H sweep over bench/tpch/plans (reporting tool, not a ctest).
+add_executable(tpch_sweep test/tpch_sweep.cpp)
+target_compile_definitions(tpch_sweep PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}/..")
+target_link_libraries(tpch_sweep PRIVATE execute_substrait)
