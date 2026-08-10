@@ -147,13 +147,15 @@ Same harness (`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf10`), one engine per
 run, all engines multi-core (Velox parallel with 16 drivers). Values verified
 row-for-row vs Spark for every `exec` cell shown.
 
-**Offload counts at SF10:** Velox **22/22** · DuckDB **20/22** · DataFusion **22/22** (after the 2026-08-10 datafusion-server fixes below; 18/22 before)
+**Offload counts at SF10:** Velox **22/22** · DuckDB **22/22** · DataFusion **22/22** — all three engines clear the full set (DuckDB after the Q21 SQL rewrite below, 20/22 before; DataFusion after the datafusion-server fixes below, 18/22 before)
 
 - DuckDB now offloads Q11/Q15/Q16 (the 2026-06 `aeda64f` SQL rewrites removed
   the Subquery expressions that blocked it at SF1 — the "17 of 22" section
-  above is the historical pre-rewrite record). Its two SF10 gaps: **Q21 hung**
-  (no result after 60+ min through `from_substrait`; server killed) and **Q22
-  unmeasured** (same server kill; Q22 also failed at SF1).
+  above is the historical pre-rewrite record). Its last two gaps closed on
+  2026-08-10 with the **Q21 aggregation rewrite** (root-cause notes below):
+  Q21 went from a 60+ minute nested-loop non-termination to **6.9s at SF10**
+  (636ms SF1), and Q22 — previously unmeasured behind the hang — passes
+  (240ms at SF10). Verified 22/22 at SF1 and SF10 with value parity.
 - DataFusion's four gaps (Q7/Q8/Q9 `extract`, Q11 empty-result schema) are
   **fixed** by the datafusion-server rewrites described in the root-cause notes
   below; re-verified 22/22 at SF1 and SF10 with value parity.
@@ -181,11 +183,13 @@ row-for-row vs Spark for every `exec` cell shown.
 | Q18 | 15990 | 4781 | 2522 | 2794 |
 | Q19 | 2815 | 735 | 747 | 822 |
 | Q20 | 3045 | 928 | 823 | 760 |
-| Q21 | 16350 | 5960 | hung | 3945 |
-| Q22 | 2832 | 710 | — | 205 |
+| Q21* | 16350 | 5960 | 6929* | 3945 |
+| Q22 | 2832 | 710 | 240* | 205 |
 
 (Spark ms from the Velox run's native baseline; each engine's run re-measures
-its own Spark baseline within a few percent.)
+its own Spark baseline within a few percent. *Q21/Q22 DuckDB cells are from the
+2026-08-10 rewritten q21.sql run — the other engines' Q21 cells predate the
+rewrite; the rewrite is also heavier for native Spark, 44s at SF10.)
 
 **Reading the numbers honestly:** Velox wins on *coverage* (only engine at
 22/22, including the `extract` queries) and is consistently 2–16× faster than
@@ -215,9 +219,11 @@ Notes:
 - The fix belongs upstream in `substrait-io/duckdb-substrait-extension`
   (decompose join conditions the way this repo's Velox translator does —
   see `splitConjuncts` in `velox-server/src/substrait_to_velox.cpp`).
-- Repo-side alternative if desired: rewrite `bench/tpch/q21.sql` to the
-  classic aggregation form (count suppliers / late suppliers per order),
-  the same engine-compat route already taken for Q11/Q15/Q22 in `aeda64f`.
+- **Resolved 2026-08-10**: `bench/tpch/q21.sql` was rewritten to the classic
+  aggregation form (distinct supplier counts per order), proven row-identical
+  to the original on SF1 by executing both texts natively in DuckDB. DuckDB
+  offloads the rewritten Q21 in 0.7s (probe) / 6.9s (SF10 benchmark); all
+  three engines re-verified 22/22.
 
 ### DataFusion Q7/Q8/Q9 + Q11 — fixed in datafusion-server
 
