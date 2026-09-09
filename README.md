@@ -131,13 +131,16 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | aggregate       | ✅     | ✅ | ✅ | ✅ |
 | join            | ✅     | ✅ | ✅ | ✅ |
 | TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **18/22** (see below) |
-| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | not yet measured |
+| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **4/22** under a 20 GB cap (see below) |
 
 The Zig engine offloads 18 of 22 at SF1, each matching Spark row for row; Q7,
 Q17, Q18 and Q21 exceed a 26 GB memory cap and fail cleanly, with the server
-continuing (`ZIG_ENGINE_MEMORY_LIMIT_MB`). All 22 run correctly at SF0.05. The
-per-query table, what three engine fixes changed, and the one remaining cause
-are in `docs/superpowers/coverage.md`.
+continuing (`ZIG_ENGINE_MEMORY_LIMIT_MB`). All 22 run correctly at SF0.05. At SF10, under a
+20 GB cap so Spark's JVM fits beside it, 4 offload (Q1, Q6, Q12, Q14) and the
+rest fail cleanly: the hash-join build side still materialises its relation
+whole, and `lineitem` is 60M rows there. The per-query tables, what three
+engine fixes changed, and that one remaining cause are in
+`docs/superpowers/coverage.md`.
 
 TPC-H per-engine details and SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
 `TPCH_DIR=../bench/data/sf1 mvn test -Doffload.engines=velox -Dsuites=offload.bench.TpchBenchmarkIT`

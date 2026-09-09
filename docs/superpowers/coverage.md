@@ -153,8 +153,30 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**SF10:** see the row below the table in `README.md`; recorded from the same
-harness once the SF1 picture above was stable.
+**TPC-H at SF10: 4 of 22 offloaded**, every one matching Spark
+(`TPCH_DIR=../bench/data/sf10`, same harness, server under
+`ZIG_ENGINE_MEMORY_LIMIT_MB=20000`). The cap is lower than at SF1 because
+Spark's own JVM is resident at several gigabytes on the larger data and the
+harness kills the run outright when the machine runs low; a smaller engine cap
+turns that into per-query engine errors instead, which is what the other
+engines' SF10 rows were measured against. The server survived all eighteen
+failures and served the next query each time.
+
+| Query | Spark ms | Zig exec ms | rows | match |
+|---|---|---|---|---|
+| Q1 | 15549 | 20411 | 4 | ✅ |
+| Q6 | 1230 | 12526 | 1 | ✅ |
+| Q12 | 3038 | 32186 | 2 | ✅ |
+| Q14 | 2524 | 136719 | 1 | ✅ |
+| the other 18 | — | ❌ OutOfMemory | — | — |
+
+Same single cause as the four SF1 gaps, now reached by almost every join: the
+hash-join build side materialises each (filtered) relation across worker
+stores, concatenates a second copy, and hashes it, and at SF10 `lineitem` is
+60M rows. Until builds stream or spill (`sql_engine_zig-7t1`), this engine's
+SF10 numbers are not comparable with the other three engines' 22/22, and the
+four that fit are 2–50× slower than Spark. The SF1 table above is the fair
+comparison for now.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
