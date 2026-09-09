@@ -107,7 +107,9 @@ C++ Flight shell talks to the engine across a **C API** (`libsqlengine.a`, built
 by `zig build lib`), passing the plan as protobuf JSON and getting Arrow batches
 back over the Arrow C Data Interface. The Substrait consumer itself lives in the
 engine repo (`src/substrait/`). Port override: `ZIG_FLIGHT_PORT`; worker count:
-`ZIG_ENGINE_THREADS`. `ZIG_PATH_PREFIX_FROM`/`ZIG_PATH_PREFIX_TO` rewrite a
+`ZIG_ENGINE_THREADS`; `ZIG_ENGINE_MEMORY_LIMIT_MB` caps the process's address space so
+a runaway query fails with a clean engine error instead of taking the server (and
+every later benchmark query) down. `ZIG_PATH_PREFIX_FROM`/`ZIG_PATH_PREFIX_TO` rewrite a
 leading path prefix, for when a plan's embedded absolute paths differ from where
 the server sees the same data. C++ tests, including a Flight round-trip over
 every dumped TPC-H plan: `ctest --test-dir zig-server/build`. See

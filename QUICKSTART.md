@@ -102,7 +102,9 @@ bin/zig-server.sh
 This rebuilds the engine's static library (`zig build lib` in the sibling
 `sql_engine_zig` checkout), then configures/builds `zig-server` and runs it.
 Overrides: `ZIG_FLIGHT_PORT` for the port, `ZIG_ENGINE_THREADS` for the worker
-count (0 = one per core), and `ZIG_PATH_PREFIX_FROM` / `ZIG_PATH_PREFIX_TO` to
+count (0 = one per core), `ZIG_ENGINE_MEMORY_LIMIT_MB` to cap the address space so a
+runaway query fails cleanly rather than killing the server, and
+`ZIG_PATH_PREFIX_FROM` / `ZIG_PATH_PREFIX_TO` to
 rewrite a leading path prefix when a plan's embedded absolute paths differ from
 where this server sees the same data.
 

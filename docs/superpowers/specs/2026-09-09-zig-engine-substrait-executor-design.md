@@ -168,14 +168,19 @@ cell for cell. Three things differed from the design below:
   annotate exactly as they do for a parsed query. Reading Spark's declared
   `outputType` instead would have reintroduced the decimal-precision mismatch
   the Velox translator had to work around.
-- **Two engine constraints forced materialisation.** The engine numbers a
-  plan's columns once, globally, walking left before right, so a join's right
-  subtree is numbered past the left's width. Any operator *inside* that
-  subtree runs on batches holding only its own columns, so filters under joins
-  (q02/q11/q15/q17/q20/q22) and bushy join trees (q18) read past the end of
-  their batch. The consumer therefore materialises a join's right input into
-  its own `subquery_scan` unless it is already a leaf. Left nesting is
-  unaffected. Filed as a follow-up to fix in the engine's flattening pass.
+- **Two engine constraints originally forced materialisation, both since
+  fixed in the engine (`sql_engine_zig-fni`).** The engine numbered a plan's
+  columns once, globally, walking left before right, so any operator inside a
+  join's right subtree read past the end of its own batch: filters under
+  joins (q02/q11/q15/q17/q20/q22) and bushy join trees (q18). The first
+  consumer worked around it by materialising every non-leaf join input.
+  `physical.flattenPlan` now numbers each expression against its evaluating
+  operator's own input, the morsel join chain accepts a filtered scan on
+  either side, and the workaround is gone. Aggregates likewise stay inline
+  (`project(aggregate(join))`, the engine's own shape) rather than becoming
+  derived tables, which is what had kept every aggregate query's joins on the
+  unspilled volcano path (`sql_engine_zig-7t1`); only an aggregate consumed
+  by a join or another aggregate is wrapped.
 
 The original design follows.
 

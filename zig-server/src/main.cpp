@@ -1,4 +1,5 @@
 #include <arrow/flight/server.h>
+#include <sys/resource.h>
 
 #include <cstdlib>
 #include <iostream>
@@ -28,6 +29,20 @@ std::string EnvString(const char* name) {
 }  // namespace
 
 int main() {
+  // Optional address-space limit. A query that outgrows it fails inside the
+  // engine with a clean OutOfMemory, which DoGet reports as a Flight error,
+  // instead of the process being killed and every later query in a benchmark
+  // failing against a dead server.
+  if (const uint32_t limit_mb = EnvUInt("ZIG_ENGINE_MEMORY_LIMIT_MB", 0); limit_mb > 0) {
+    rlimit lim{};
+    lim.rlim_cur = lim.rlim_max = static_cast<rlim_t>(limit_mb) * 1024ull * 1024ull;
+    if (setrlimit(RLIMIT_AS, &lim) != 0) {
+      std::cerr << "warning: could not apply ZIG_ENGINE_MEMORY_LIMIT_MB" << std::endl;
+    } else {
+      std::cout << "address space limited to " << limit_mb << " MB" << std::endl;
+    }
+  }
+
   // 0 threads means one worker per core. One engine for the process: it owns
   // the worker pool and serialises requests internally.
   offload::ZigEngine engine(EnvUInt("ZIG_ENGINE_THREADS", 0));
