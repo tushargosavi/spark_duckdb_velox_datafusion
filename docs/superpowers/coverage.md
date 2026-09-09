@@ -109,22 +109,23 @@ harness measures it, Spark side included for scale.
 
 | Query | Spark ms | Zig exec ms | rows | match | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|---|---|---|---|---|
-| Q1 | 4181 | 1972 | 4 | ✅ | Q12 | 1289 | 3028 | 2 | ✅ |
-| Q2 | 1651 | 5470 | 100 | ✅ | Q13 | 1293 | 5070 | 42 | ✅ |
-| Q3 | 1402 | 3624 | 10 | ✅ | Q14 | 630 | 11397 | 1 | ✅ |
-| Q4 | 1127 | 4712 | 5 | ✅ | Q15 | 1170 | 10611 | 1 | ✅ |
-| Q5 | 1598 | 4942 | 5 | ✅ | Q16 | 997 | 2401 | 18314 | ✅ |
-| Q6 | 501 | 1227 | 1 | ✅ | Q17 | 1961 | 13901 | 1 | ✅ |
-| Q7 | 1734 | 11360 | 4 | ✅ | Q18 | — | ❌ OutOfMemory | — | — |
-| Q8 | 1295 | 21723 | 2 | ✅ | Q19 | 746 | 6473 | 1 | ✅ |
-| Q9 | 2766 | 29514 | 175 | ✅ | Q20 | 1067 | 7713 | 186 | ✅ |
-| Q10 | 1337 | 2627 | 20 | ✅ | Q21 | 5006 | 33913 | 100 | ✅ |
-| Q11 | 1023 | 4904 | 1048 | ✅ | Q22 | 712 | 2691 | 7 | ✅ |
+| Q1 | 4391 | 2109 | 4 | ✅ | Q12 | 993 | 990 | 2 | ✅ |
+| Q2 | 1727 | 3942 | 100 | ✅ | Q13 | 1136 | 5119 | 42 | ✅ |
+| Q3 | 1324 | 1085 | 10 | ✅ | Q14 | 570 | 519 | 1 | ✅ |
+| Q4 | 1376 | 1002 | 5 | ✅ | Q15 | 963 | 11761 | 1 | ✅ |
+| Q5 | 1611 | 1675 | 5 | ✅ | Q16 | 1254 | 2341 | 18314 | ✅ |
+| Q6 | 488 | 1213 | 1 | ✅ | Q17 | 1951 | 10509 | 1 | ✅ |
+| Q7 | 1770 | 3613 | 4 | ✅ | Q18 | — | ❌ OutOfMemory | — | — |
+| Q8 | 1065 | 2092 | 2 | ✅ | Q19 | 518 | 1571 | 1 | ✅ |
+| Q9 | 2406 | 4253 | 175 | ✅ | Q20 | 1637 | 7715 | 186 | ✅ |
+| Q10 | 1549 | 1279 | 20 | ✅ | Q21 | 4554 | 25611 | 100 | ✅ |
+| Q11 | 1255 | 4368 | 1048 | ✅ | Q22 | 763 | 2852 | 7 | ✅ |
 
-This is the state after two rounds of engine fixes (all in `sql_engine_zig`,
-see `sql_engine_zig-fni` and `-7t1`). The first run of this backend offloaded
-17 with exec times of 14–148 s, then Q18 exhausted memory and took the server,
-and Q19–Q22, with it. The second run reached 18/22. What changed:
+This is the state after three rounds of engine fixes (all in `sql_engine_zig`,
+see `sql_engine_zig-fni`, `-7t1` and `-btj`). The first run of this backend
+offloaded 17 with exec times of 14–148 s, then Q18 exhausted memory and took
+the server, and Q19–Q22, with it. The second run reached 18/22, the third
+21/22 with Q7 at 11 s and Q9 at 30 s. What changed:
 
 - **Columns are numbered per operator, not globally**, so filters under joins
   and bushy join trees no longer read past their batch. The consumer's
@@ -148,9 +149,17 @@ and Q19–Q22, with it. The second run reached 18/22. What changed:
   over the joined row (INNER steps), where before the whole query fell back
   to the volcano join and materialised both sides. Q7 went from 18.1 GB to
   0.9 GB on one worker.
+- **Build and driver scans are pruned to the columns the query reads.** The
+  chain lowering collects what the WHERE residual, group keys, aggregates,
+  projection and HAVING reference, plus the keys and ON residuals, and each
+  relation decodes only those columns from parquet and keeps only the ones
+  carried past its own filter; a SEMI/ANTI build keeps just its keys. A
+  driver-side filter now runs on the scanned batch before it probes anything.
+  At SF10 on one worker Q3 went from 16.1 GB to 3.8 GB and 136 s to 26 s.
 
-Q1 went from 147 s to 2.0 s, Q6 from 25 s to 1.2 s, Q10 from 33 s to 2.6 s,
-Q7 from 126 s (first run) to 11 s.
+Q1 went from 147 s to 2.1 s, Q6 from 25 s to 1.2 s, Q10 from 33 s to 1.3 s,
+Q7 from 126 s (first run) to 3.6 s, Q9 from 59 s to 4.3 s. Ten of the 21 now
+run faster than Spark's own execution of the same plan.
 
 **The one gap is a plan shape, not a size.** Q18 runs entirely on the volcano
 operator tree because its join tree is bushy: both inner joins have a
@@ -166,36 +175,40 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**TPC-H at SF10: 7 of 22 offloaded**, every one matching Spark
+**TPC-H at SF10: 11 of 22 offloaded**, every one matching Spark
 (`TPCH_DIR=../bench/data/sf10`, same harness, server under
 `ZIG_ENGINE_MEMORY_LIMIT_MB=20000`). The cap is lower than at SF1 because
 Spark's own JVM is resident at several gigabytes on the larger data and the
 harness kills the run outright when the machine runs low; a smaller engine cap
 turns that into per-query engine errors instead, which is what the other
-engines' SF10 rows were measured against. The server survived all fifteen
-failures and served the next query each time. The previous run offloaded 4.
+engines' SF10 rows were measured against. The server survived all eleven
+failures and served the next query each time. Earlier runs offloaded 4, then 7.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 15478 | 18419 | 4 | ✅ |
-| Q6 | 1486 | 13892 | 1 | ✅ |
-| Q7 | 9267 | 76419 | 4 | ✅ |
-| Q10 | 4618 | 29494 | 20 | ✅ |
-| Q12 | 3437 | 27253 | 2 | ✅ |
-| Q14 | 1951 | 106963 | 1 | ✅ |
-| Q19 | 3715 | 60998 | 1 | ✅ |
-| the other 15 | — | ❌ OutOfMemory | — | — |
+| Q1 | 15583 | 16834 | 4 | ✅ |
+| Q3 | 6979 | 12989 | 10 | ✅ |
+| Q4 | 6654 | 12120 | 5 | ✅ |
+| Q5 | 7978 | 22517 | 5 | ✅ |
+| Q6 | 1141 | 10838 | 1 | ✅ |
+| Q7 | 8802 | 26094 | 4 | ✅ |
+| Q8 | 4335 | 34229 | 2 | ✅ |
+| Q10 | 4728 | 12704 | 20 | ✅ |
+| Q12 | 3169 | 10174 | 2 | ✅ |
+| Q14 | 2042 | 4189 | 1 | ✅ |
+| Q19 | 2207 | 10788 | 1 | ✅ |
+| the other 11 | — | ❌ OutOfMemory | — | — |
 
-The remaining failures are the build side's size, now at a few hundred bytes
-per row rather than ~1.4 KB: a build over a filtered `lineitem` (60M rows at
-SF10) or `orders` (15M) still materialises every column of the relation,
-because the scan feeding the build does not prune to the columns the join
-and its consumers need, and the build holds the whole relation in memory
-rather than partitioning it. Column pruning at the build scan and chunked or
-spilling builds are the follow-ups under `sql_engine_zig-7t1`. Until then this
-engine's SF10 numbers are not comparable with the other three engines' 22/22,
-and the seven that fit are 1.2–55× slower than Spark. The SF1 table above is
-the fair comparison for now.
+Every query whose plan is a filtered left-deep join spine under an aggregate
+now fits. The eleven that do not all leave the morsel chain for the volcano
+operator tree somewhere: a derived table or subquery join (Q2, Q11, Q13, Q15,
+Q16, Q17, Q20, Q22 — `sql_engine_zig-3w6`), a bushy tree (Q18 —
+`sql_engine_zig-4v0`), a SEMI/ANTI step with a non-equi residual (Q21 —
+`sql_engine_zig-op4`), and Q9, which fits in 10.6 GB on one worker but not
+under the cap with sixteen. Until those shapes stream, this engine's SF10
+numbers are not comparable with the other three engines' 22/22, and the
+eleven that fit are 1.1–9.5× slower than Spark. The SF1 table above is the
+fair comparison for now.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
