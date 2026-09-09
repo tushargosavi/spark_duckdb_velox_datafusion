@@ -130,16 +130,19 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | filter+project  | ✅     | ✅ | ✅ | ✅ |
 | aggregate       | ✅     | ✅ | ✅ | ✅ |
 | join            | ✅     | ✅ | ✅ | ✅ |
-| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **18/22** (see below) |
-| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **4/22** under a 20 GB cap (see below) |
+| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **21/22** (see below) |
+| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **7/22** under a 20 GB cap (see below) |
 
-The Zig engine offloads 18 of 22 at SF1, each matching Spark row for row; Q7,
-Q17, Q18 and Q21 exceed a 26 GB memory cap and fail cleanly, with the server
-continuing (`ZIG_ENGINE_MEMORY_LIMIT_MB`). All 22 run correctly at SF0.05. At SF10, under a
-20 GB cap so Spark's JVM fits beside it, 4 offload (Q1, Q6, Q12, Q14) and the
-rest fail cleanly: the hash-join build side still materialises its relation
-whole, and `lineitem` is 60M rows there. The per-query tables, what three
-engine fixes changed, and that one remaining cause are in
+The Zig engine offloads 21 of 22 at SF1, each matching Spark row for row; Q18
+exceeds a 26 GB memory cap and fails cleanly, with the server continuing
+(`ZIG_ENGINE_MEMORY_LIMIT_MB`), because its bushy join tree (semi joins with
+aggregate right sides as the right input of each inner join) falls off the
+morsel join chain onto the volcano join, which materialises `lineitem` whole.
+All 22 run correctly at SF0.05. At SF10, under a 20 GB cap so Spark's JVM fits
+beside it, 7 offload (Q1, Q6, Q7, Q10, Q12, Q14, Q19) and the rest fail
+cleanly: the hash-join build side still holds every column of its relation in
+memory, and `lineitem` is 60M rows there. The per-query tables, what the
+engine fixes changed, and the remaining causes are in
 `docs/superpowers/coverage.md`.
 
 TPC-H per-engine details and SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
