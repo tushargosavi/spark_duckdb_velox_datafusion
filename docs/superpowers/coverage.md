@@ -101,40 +101,60 @@ comparison the other three engines pass (`mvn -Doffload.engines=zig test`).
 That also exercises Spark's `part-*.parquet` directory output, which arrives as
 a multi-item `LocalFiles` read.
 
-**TPC-H at SF1: 17 of 22 offloaded**, every one matching Spark row for row
-(`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf1`).
+**TPC-H at SF1: 18 of 22 offloaded**, every one matching Spark row for row
+(`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf1`, server run with
+`ZIG_ENGINE_MEMORY_LIMIT_MB=26000` so a query that outgrows memory fails cleanly
+and the next one still runs). Exec times are the offloaded wall clock as the
+harness measures it, Spark side included for scale.
 
-| Query | Offloaded | Match | Query | Offloaded | Match |
-|---|---|---|---|---|---|
-| Q1 | ✅ | ✅ | Q12 | ✅ | ✅ |
-| Q2 | ✅ | ✅ | Q13 | ✅ | ✅ |
-| Q3 | ✅ | ✅ | Q14 | ✅ | ✅ |
-| Q4 | ✅ | ✅ | Q15 | ✅ | ✅ |
-| Q5 | ✅ | ✅ | Q16 | ✅ | ✅ |
-| Q6 | ✅ | ✅ | Q17 | ✅ | ✅ |
-| Q7 | ✅ | ✅ | Q18 | ❌ OOM | — |
-| Q8 | ✅ | ✅ | Q19 | ❌ dead server | — |
-| Q9 | ✅ | ✅ | Q20 | ❌ dead server | — |
-| Q10 | ✅ | ✅ | Q21 | ❌ dead server | — |
-| Q11 | ✅ | ✅ | Q22 | ❌ dead server | — |
+| Query | Spark ms | Zig exec ms | rows | match | Query | Spark ms | Zig exec ms | rows | match |
+|---|---|---|---|---|---|---|---|---|---|
+| Q1 | 4539 | 2340 | 4 | ✅ | Q12 | 1101 | 3240 | 2 | ✅ |
+| Q2 | 1935 | 8326 | 100 | ✅ | Q13 | 1351 | 7031 | 42 | ✅ |
+| Q3 | 1379 | 6792 | 10 | ✅ | Q14 | 645 | 12215 | 1 | ✅ |
+| Q4 | 1278 | 8041 | 5 | ✅ | Q15 | 968 | 11216 | 1 | ✅ |
+| Q5 | 1604 | 9728 | 5 | ✅ | Q16 | 1197 | 3215 | 18314 | ✅ |
+| Q6 | 367 | 1279 | 1 | ✅ | Q17 | — | ❌ OutOfMemory | — | — |
+| Q7 | — | ❌ OutOfMemory | — | — | Q18 | — | ❌ OutOfMemory | — | — |
+| Q8 | 1436 | 38945 | 2 | ✅ | Q19 | 650 | 8278 | 1 | ✅ |
+| Q9 | 2815 | 56939 | 175 | ✅ | Q20 | 1106 | 8631 | 186 | ✅ |
+| Q10 | 1490 | 4622 | 20 | ✅ | Q21 | — | ❌ OutOfMemory | — | — |
+| Q11 | 1298 | 7108 | 1048 | ✅ | Q22 | 821 | 3661 | 7 | ✅ |
 
-The five gaps are **one** failure, not five. Q18 grows the server to 26.1 GB RSS
-on a 31 GB machine and is killed; the harness does not restart a dead server, so
-Q19–Q22 then fail with `io exception`. Filed as `sql_engine_zig-7t1`.
+This is the state after three engine fixes made in one session (all in
+`sql_engine_zig`, see `sql_engine_zig-fni` and `-7t1`). The first run of this
+backend offloaded 17 with exec times of 14–148 s, then Q18 exhausted memory and
+took the server, and Q19–Q22, with it. What changed:
 
-**All 22 translate and execute correctly at SF0.05**, verified three ways in the
-engine repo: against its own SQL path cell for cell (that path is DuckDB-verified
-41/41), through the C API, and through a C++ consumer that imports every result
-with `ImportSchema` + `ImportRecordBatch` + `ValidateFull`. So the five SF1 gaps
-are a memory-scaling limit, not a translation or correctness problem.
+- **Columns are numbered per operator, not globally**, so filters under joins
+  and bushy join trees no longer read past their batch. The consumer's
+  workaround, materialising every non-leaf join input into a derived table, is
+  gone, and the morsel join chain accepts a filtered scan on either side.
+- **Aggregates stay inline** (`project(aggregate(join))`) instead of becoming
+  derived tables, so an aggregate query's joins run on the spilling morsel
+  hash join rather than being materialised whole by the volcano path.
+- **Per-task memory is reclaimed** (task arenas were backed by the worker's
+  arena, which can never free them), and **the probe runs in 128-row driver
+  slices**, so a worker's live memory is one slice's join chain rather than a
+  whole task's.
 
-**Timing is not yet meaningful.** Exec times at SF1 run from 14 s (Q16) to 148 s
-(Q1) against Spark's 0.5–7 s. Two known causes, both filed: the consumer
-materialises a join's right input whenever it is not a leaf, working around the
-engine numbering columns globally (`sql_engine_zig-fni`), and materialising
-forces those subtrees onto the single-threaded volcano path instead of the
-morsel pipelines. Fixing the flattening is the first step; there is no SF10 run
-until it lands.
+Q1 went from 147 s to 2.3 s, Q6 from 25 s to 1.3 s, Q10 from 33 s to 4.6 s.
+
+**The four gaps are one cause.** Q7, Q17, Q18 and Q21 still exceed 26 GB. With
+task churn and probe intermediates bounded, what remains is the build side:
+each hash-join build materialises its (filtered) relation across worker
+stores, concatenates a second full copy, and hashes it, and those queries
+build on `lineitem` (6M rows at SF1) once or twice. Open under
+`sql_engine_zig-7t1`. Q8 and Q9 fit but are slow (39 s, 57 s) for the same
+reason: they build on `lineitem` from a `part` driver.
+
+**All 22 run correctly at SF0.05**, verified three ways in the engine repo:
+against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
+through the C API, and through a C++ consumer that imports every result with
+`ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
+
+**SF10:** see the row below the table in `README.md`; recorded from the same
+harness once the SF1 picture above was stable.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**

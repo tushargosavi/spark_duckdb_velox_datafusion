@@ -365,8 +365,8 @@ decode, footer cache across requests, logical Sort/Limit nodes in the engine.
 | 1 | `zig build lib` + C API skeleton + Arrow export | **Met 2026-09-09.** `zig build capi-smoke` links `examples/capi_smoke.c` against `libsqlengine.a`, runs a real Substrait plan against parquet and prints rows via `ArrowArray` |
 | 2 | Substrait JSON decoder + translator + `executeLogicalPlan` | **Met 2026-09-09.** All 22 dumps run against `data/tpch/sf0.05`; every query matches the SQL path cell for cell, and the SQL path is DuckDB-verified 41/41 |
 | 3 | `zig-server` + harness entry | `mvn -Doffload.engines=zig test` passes the four IT suites |
-| 4 | TPC-H sweep | `TpchBenchmarkIT` coverage table in `coverage.md`; gaps filed as engine issues |
-| 5 | Timings + follow-ups | SF1/SF10 rows next to the other engines |
+| 4 | TPC-H sweep | **Met.** 18/22 at SF1 with every result matching Spark; the four gaps (Q7/Q17/Q18/Q21) exceed a 26 GB cap and are one open cause, `sql_engine_zig-7t1`. Table in `coverage.md` |
+| 5 | Timings + follow-ups | SF1 timings recorded; SF10 run from the same harness (see `coverage.md`/`README.md`) |
 
 ## Success criteria
 

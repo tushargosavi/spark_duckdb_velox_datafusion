@@ -130,13 +130,13 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | filter+project  | ✅     | ✅ | ✅ | ✅ |
 | aggregate       | ✅     | ✅ | ✅ | ✅ |
 | join            | ✅     | ✅ | ✅ | ✅ |
-| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **17/22** (see below) |
+| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **18/22** (see below) |
 | TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | not yet measured |
 
-The Zig engine offloads 17 of 22 at SF1, each matching Spark row for row. The
-five gaps are one failure, not five: Q18 exhausts memory and the server is
-killed, and the harness does not restart it, so Q19–Q22 then hit a dead server.
-All 22 translate and execute correctly at SF0.05. Details and the open issues
+The Zig engine offloads 18 of 22 at SF1, each matching Spark row for row; Q7,
+Q17, Q18 and Q21 exceed a 26 GB memory cap and fail cleanly, with the server
+continuing (`ZIG_ENGINE_MEMORY_LIMIT_MB`). All 22 run correctly at SF0.05. The
+per-query table, what three engine fixes changed, and the one remaining cause
 are in `docs/superpowers/coverage.md`.
 
 TPC-H per-engine details and SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
