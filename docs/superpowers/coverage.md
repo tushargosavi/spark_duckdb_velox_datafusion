@@ -158,8 +158,9 @@ the server, and Q19–Q22, with it. The second run reached 18/22, the third
   At SF10 on one worker Q3 went from 16.1 GB to 3.8 GB and 136 s to 26 s.
 
 Q1 went from 147 s to 2.1 s, Q6 from 25 s to 1.2 s, Q10 from 33 s to 1.3 s,
-Q7 from 126 s (first run) to 3.6 s, Q9 from 59 s to 4.3 s. Ten of the 21 now
-run faster than Spark's own execution of the same plan.
+Q7 from 126 s (first run) to 3.6 s, Q9 from 59 s to 4.3 s. Six of the 21
+(Q1, Q3, Q4, Q10, Q12, Q14) now run faster than Spark's own execution of the
+same plan.
 
 **The one gap is a plan shape, not a size.** Q18 runs entirely on the volcano
 operator tree because its join tree is bushy: both inner joins have a

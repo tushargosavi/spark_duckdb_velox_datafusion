@@ -134,7 +134,7 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **11/22** under a 20 GB cap (see below) |
 
 The Zig engine offloads 21 of 22 at SF1, each matching Spark row for row and
-ten of them faster than Spark's own execution; Q18 exceeds a 26 GB memory cap
+six of them faster than Spark's own execution; Q18 exceeds a 26 GB memory cap
 and fails cleanly, with the server continuing (`ZIG_ENGINE_MEMORY_LIMIT_MB`),
 because its bushy join tree (semi joins with aggregate right sides as the
 right input of each inner join) falls off the morsel join chain onto the
