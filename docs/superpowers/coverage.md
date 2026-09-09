@@ -1,21 +1,23 @@
-# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.4.3 / DataFusion 54 / Velox
+# Operator coverage — substrait-spark 0.93.0 → DuckDB 1.4.3 / DataFusion 54 / Velox / Zig
 
 Round-trip = Spark optimized logical plan → `substrait-spark` 0.93.0 → Arrow Flight
 → backend Substrait consumer → Arrow result.
 
-Three backends are wired up:
+Four backends are wired up:
 - **DuckDB 1.4.3** on `:33333`
 - **DataFusion 54** on `:33334`
 - **Velox** (pinned checkout, see `third_party/velox.commit`) on `:33335` — via a
   custom Substrait→Velox translator in `velox-server/` (Velox deleted its
   in-tree consumer in 2024; Gluten's speaks a different Substrait dialect)
+- **Zig SQL engine** (sibling `sql_engine_zig` checkout) on `:33336` — via its
+  own Substrait consumer, reached through a C API
 
-| Operator class | Substrait | DuckDB | DataFusion | Velox | Notes |
-|---|---|---|---|---|---|
-| Table scan (parquet) | `ReadRel.local_files` | ✅ | ✅ | ✅ | values match Spark |
-| Filter + Project | `FilterRel`/`ProjectRel` + `gt` fn ref | ✅ | ✅ | ✅ | function reference maps fine |
-| Group-by aggregate | `AggregateRel` (`sum`, `count`) | ✅ | ✅ | ✅ | DuckDB fixed by upgrade to 1.4.3 |
-| Inner join | `JoinRel` + two `local_files` | ✅ | ✅ | ✅ | values match Spark |
+| Operator class | Substrait | DuckDB | DataFusion | Velox | Zig | Notes |
+|---|---|---|---|---|---|---|
+| Table scan (parquet) | `ReadRel.local_files` | ✅ | ✅ | ✅ | ✅ | values match Spark |
+| Filter + Project | `FilterRel`/`ProjectRel` + `gt` fn ref | ✅ | ✅ | ✅ | ✅ | function reference maps fine |
+| Group-by aggregate | `AggregateRel` (`sum`, `count`) | ✅ | ✅ | ✅ | ✅ | DuckDB fixed by upgrade to 1.4.3 |
+| Inner join | `JoinRel` + two `local_files` | ✅ | ✅ | ✅ | ✅ | values match Spark |
 
 ## Velox backend — first increment (2026-08-10)
 
@@ -85,6 +87,54 @@ SF10 section has the parallel, core-for-core comparison.
 | Q20 | 912 | 236 | 186 | ✅ |
 | Q21 | 2376 | 2245 | 100 | ✅ |
 | Q22 | 585 | 148 | 7 | ✅ |
+
+## Zig SQL engine — first increment (2026-09-09)
+
+A fourth backend: `zig-server` on `:33336`, a thin C++ Flight shell over
+`sql_engine_zig`'s C API. The engine has no gRPC or Arrow of its own, so the
+plan crosses as protobuf JSON and results come back over the Arrow C Data
+Interface; the Substrait consumer lives in the engine repo (`src/substrait/`).
+
+**Round-trips: 4 of 4.** `ScanRoundTripIT`, `FilterProjectIT`, `AggregateIT` and
+`JoinIT` all pass against `:33336` with the same Spark-vs-offload value
+comparison the other three engines pass (`mvn -Doffload.engines=zig test`).
+That also exercises Spark's `part-*.parquet` directory output, which arrives as
+a multi-item `LocalFiles` read.
+
+**TPC-H at SF1: 17 of 22 offloaded**, every one matching Spark row for row
+(`TpchBenchmarkIT`, `TPCH_DIR=../bench/data/sf1`).
+
+| Query | Offloaded | Match | Query | Offloaded | Match |
+|---|---|---|---|---|---|
+| Q1 | ✅ | ✅ | Q12 | ✅ | ✅ |
+| Q2 | ✅ | ✅ | Q13 | ✅ | ✅ |
+| Q3 | ✅ | ✅ | Q14 | ✅ | ✅ |
+| Q4 | ✅ | ✅ | Q15 | ✅ | ✅ |
+| Q5 | ✅ | ✅ | Q16 | ✅ | ✅ |
+| Q6 | ✅ | ✅ | Q17 | ✅ | ✅ |
+| Q7 | ✅ | ✅ | Q18 | ❌ OOM | — |
+| Q8 | ✅ | ✅ | Q19 | ❌ dead server | — |
+| Q9 | ✅ | ✅ | Q20 | ❌ dead server | — |
+| Q10 | ✅ | ✅ | Q21 | ❌ dead server | — |
+| Q11 | ✅ | ✅ | Q22 | ❌ dead server | — |
+
+The five gaps are **one** failure, not five. Q18 grows the server to 26.1 GB RSS
+on a 31 GB machine and is killed; the harness does not restart a dead server, so
+Q19–Q22 then fail with `io exception`. Filed as `sql_engine_zig-7t1`.
+
+**All 22 translate and execute correctly at SF0.05**, verified three ways in the
+engine repo: against its own SQL path cell for cell (that path is DuckDB-verified
+41/41), through the C API, and through a C++ consumer that imports every result
+with `ImportSchema` + `ImportRecordBatch` + `ValidateFull`. So the five SF1 gaps
+are a memory-scaling limit, not a translation or correctness problem.
+
+**Timing is not yet meaningful.** Exec times at SF1 run from 14 s (Q16) to 148 s
+(Q1) against Spark's 0.5–7 s. Two known causes, both filed: the consumer
+materialises a join's right input whenever it is not a leaf, working around the
+engine numbering columns globally (`sql_engine_zig-fni`), and materialising
+forces those subtrees onto the single-threaded volcano path instead of the
+morsel pipelines. Fixing the flattening is the first step; there is no SF10 run
+until it lands.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**

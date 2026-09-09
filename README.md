@@ -14,10 +14,14 @@ count matching Spark.
 - `datafusion-server/` — Rust Arrow Flight server executing Substrait via DataFusion.
 - `velox-server/` — C++ Arrow Flight server executing Substrait via Velox
   (custom Substrait→Velox translator; see below).
+- `zig-server/` — C++ Arrow Flight server executing Substrait via the Zig SQL
+  engine (`sql_engine_zig`), reached through its C API.
 - `spark-translator/` — Scala Flight client + Spark→Substrait translator.
 - `third_party/duckdb143/` — DuckDB 1.4.3 C lib + substrait extension (gitignored; see below).
 - `third_party/velox/` — Velox checkout pinned by `third_party/velox.commit`
   (gitignored; cloned by `bin/build-velox.sh`).
+- `sql_engine_zig` — sibling checkout (not vendored); `bin/zig-server.sh` builds
+  its static library. Override the location with `SQL_ENGINE_ZIG_DIR`.
 
 ## Versions
 See `VERSIONS.md`. Key reality checks:
@@ -93,23 +97,45 @@ fail loudly with the construct named. Port override: `VELOX_FLIGHT_PORT`. See
 `docs/superpowers/specs/2026-08-09-velox-substrait-executor-design.md`.
 C++ unit tests (incl. real TPC-H q06 against SF1): `ctest --test-dir velox-server/build`.
 
+### Zig SQL engine server (fourth engine)
+```bash
+bin/zig-server.sh              # builds libsqlengine.a + the server, serves :33336
+```
+The engine is a sibling checkout (`../sql_engine_zig`, or `SQL_ENGINE_ZIG_DIR`).
+It has no gRPC or Arrow of its own, so the split mirrors `duckdb-server`: a thin
+C++ Flight shell talks to the engine across a **C API** (`libsqlengine.a`, built
+by `zig build lib`), passing the plan as protobuf JSON and getting Arrow batches
+back over the Arrow C Data Interface. The Substrait consumer itself lives in the
+engine repo (`src/substrait/`). Port override: `ZIG_FLIGHT_PORT`; worker count:
+`ZIG_ENGINE_THREADS`. `ZIG_PATH_PREFIX_FROM`/`ZIG_PATH_PREFIX_TO` rewrite a
+leading path prefix, for when a plan's embedded absolute paths differ from where
+the server sees the same data. C++ tests, including a Flight round-trip over
+every dumped TPC-H plan: `ctest --test-dir zig-server/build`. See
+`docs/superpowers/specs/2026-09-09-zig-engine-substrait-executor-design.md`.
+
 ### Running the e2e suites against the engines
 ```bash
 cd spark-translator
-mvn test                                   # duckdb (:33333) + datafusion (:33334) + velox (:33335)
+mvn test                                   # duckdb (:33333) + datafusion (:33334) + velox (:33335) + zig (:33336)
 mvn -Doffload.engines=velox test           # velox only
 mvn -Doffload.engines=duckdb,datafusion test
 ```
 Each round-trip suite asserts the offloaded result equals Spark for every selected engine.
 
-| Round-trip      | DuckDB | DataFusion | Velox |
-|-----------------|--------|------------|-------|
-| scan            | ✅     | ✅ | ✅ |
-| filter+project  | ✅     | ✅ | ✅ |
-| aggregate       | ✅     | ✅ | ✅ |
-| join            | ✅     | ✅ | ✅ |
-| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** |
-| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** |
+| Round-trip      | DuckDB | DataFusion | Velox | Zig |
+|-----------------|--------|------------|-------|-----|
+| scan            | ✅     | ✅ | ✅ | ✅ |
+| filter+project  | ✅     | ✅ | ✅ | ✅ |
+| aggregate       | ✅     | ✅ | ✅ | ✅ |
+| join            | ✅     | ✅ | ✅ | ✅ |
+| TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **17/22** (see below) |
+| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | not yet measured |
+
+The Zig engine offloads 17 of 22 at SF1, each matching Spark row for row. The
+five gaps are one failure, not five: Q18 exhausts memory and the server is
+killed, and the harness does not restart it, so Q19–Q22 then hit a dead server.
+All 22 translate and execute correctly at SF0.05. Details and the open issues
+are in `docs/superpowers/coverage.md`.
 
 TPC-H per-engine details and SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
 `TPCH_DIR=../bench/data/sf1 mvn test -Doffload.engines=velox -Dsuites=offload.bench.TpchBenchmarkIT`

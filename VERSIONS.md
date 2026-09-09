@@ -10,8 +10,18 @@
 | Spark | 3.5.4 | matches `spark35_2.12`; requires a JDK Spark 3.5 supports (8/11/17) |
 | io.substrait:spark35_2.12 | 0.93.0 | `ToSubstraitRel`, `PlanProtoConverter` |
 | io.substrait:core | 0.93.0 | must match the spark variant version |
+| Zig | **0.16.0** | builds `sql_engine_zig`'s `libsqlengine.a` (`zig build lib`) |
+| sql_engine_zig | sibling checkout | not vendored; `SQL_ENGINE_ZIG_DIR` overrides the default `../sql_engine_zig` |
 
 ## Environment notes (this host, recorded during execution)
+- **protoc must match libprotobuf.** This host has protoc 29.3 in `~/.local`
+  ahead of the system protobuf 3.21.12 that Arrow links, and generated sources
+  include runtime headers that only exist in their own generation. `zig-server`
+  therefore picks a protoc matching the library CMake found (falling back to
+  `/usr/bin/protoc`) rather than whichever is first on `PATH`.
+- **Linking the Zig static library.** It is built with `bundle_compiler_rt`,
+  without which an external linker fails on `__zig_probe_stack`, pulled in by
+  Zig std's debug and sort paths. Link with libc and pthread.
 - Arrow C++ **24.0.0** (and 23.0.0) is installed system-wide with Flight
   (`/usr/lib/x86_64-linux-gnu`), not 19.0.0. We build against the system Arrow
   and choose a Java `flight-core` version that interoperates over the stable
