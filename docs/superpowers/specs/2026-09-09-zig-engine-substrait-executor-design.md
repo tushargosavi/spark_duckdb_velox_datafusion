@@ -123,7 +123,35 @@ Each exported `ArrowArray` owns malloc'd copies of its buffers and frees them in
 arena that dies with `sqlz_result_free`, while Arrow's importer keeps buffers
 alive by calling `release` later). Zero-copy is a later optimization.
 
-### 3. Substrait translator (`src/substrait/proto_json.zig`, `translate.zig`, `functions.zig`)
+### 3. Substrait translator (`src/substrait/`) — **landed** (sql_engine_zig-m1x)
+
+Shipped as `src/substrait/json.zig` (proto-JSON accessors) plus
+`translate.zig` (the consumer); no separate `functions.zig` proved necessary.
+All 22 dumped plans translate, execute, and match the engine's own SQL results
+cell for cell. Three things differed from the design below:
+
+- **No typed intermediate model.** The translator walks `std.json.Value`
+  directly. Proto-JSON's `oneof`-as-single-key objects, omitted zero-valued
+  fields (`{"structField":{}}` *is* column 0) and 64-bit-ints-as-strings all
+  fight static structs, and the translator asks "which variant is set?" far
+  more often than it asks for a fixed field.
+- **Types come from the engine, not from Substrait.** Only `bound_column`
+  types are filled from the base schema; `type_checker` and `cast_insert` then
+  annotate exactly as they do for a parsed query. Reading Spark's declared
+  `outputType` instead would have reintroduced the decimal-precision mismatch
+  the Velox translator had to work around.
+- **Two engine constraints forced materialisation.** The engine numbers a
+  plan's columns once, globally, walking left before right, so a join's right
+  subtree is numbered past the left's width. Any operator *inside* that
+  subtree runs on batches holding only its own columns, so filters under joins
+  (q02/q11/q15/q17/q20/q22) and bushy join trees (q18) read past the end of
+  their batch. The consumer therefore materialises a join's right input into
+  its own `subquery_scan` unless it is already a leaf. Left nesting is
+  unaffected. Filed as a follow-up to fix in the engine's flattening pass.
+
+The original design follows.
+
+### 3a. Original design
 
 **Decode.** `std.json` into a small typed model covering only what the
 `spark35` 0.93 producer emits (validated against the 22 dumps): `extensions`
@@ -253,13 +281,17 @@ pattern with the lazy parquet split path.
    `ArrowSchema`/`ArrowArray` owns one arena freed by its `release`, children
    only mark themselves released, and all buffers are copied. Leak-checked in
    Zig tests and verified to survive destruction of the engine-side arena.
-3. **Decimal typing** — Spark-declared vs engine-inferred precision on
-   `multiply:dec_dec` / `sum:dec` (q01, q06). Fail loudly on mismatch, then fix.
-4. **Executor gaps surface as coverage gaps** — RIGHT/FULL joins, GROUPING SETS,
-   bool/double literals, `starts_with`-family, plus the three TPC-H shapes that
-   still fall back to single-threaded volcano (q02 cross join, q16 null-aware
-   anti + `count(distinct)`, q21 residual self-join, which OOMs if
-   materialized). Expect a first sweep well short of 22/22; that is the data.
+3. ~~**Decimal typing**~~ — did not arise. Because the consumer types
+   expressions with the engine's own `type_checker` rather than with Spark's
+   declared `outputType`, the Substrait and SQL paths infer identical decimal
+   precision and scale on all 22 queries.
+4. ~~**Executor gaps surface as coverage gaps**~~ — the sweep came in at 22/22,
+   not short of it, because Spark hands over an already-optimised plan and the
+   engine answers all 22 from SQL too. `starts_with`/`ends_with`/`contains`
+   were added to the engine (sql_engine_zig-y7w). Still unsupported and failing
+   loudly: RIGHT/FULL joins, GROUPING SETS, boolean and floating-point
+   literals, correlated (outer) references, and `ReadRel` projection masks —
+   none of which the Spark producer emits for TPC-H.
 5. **Parquet codec** — the engine reads uncompressed/snappy/gzip only. Confirm
    `tpchgen-cli` output is snappy (its default) and that Spark-written part
    files in the IT suites are too (Spark default is snappy). ZSTD would need a
@@ -287,7 +319,7 @@ decode, footer cache across requests, logical Sort/Limit nodes in the engine.
 | # | Deliverable | Gate |
 |---|---|---|
 | 1 | `zig build lib` + C API skeleton + Arrow export | A 30-line C program links the lib, runs a memory-table query, prints rows via `ArrowArray`. Arrow export and the non-SQL execution entry landed 2026-09-09; the `lib` target and C API remain |
-| 2 | Substrait JSON decoder + translator + `executeLogicalPlan` | Zig tests run q01/q03/q06 dumps against `data/tpch/sf0.05` and match the SQL path |
+| 2 | Substrait JSON decoder + translator + `executeLogicalPlan` | **Met 2026-09-09.** All 22 dumps run against `data/tpch/sf0.05`; every query matches the SQL path cell for cell, and the SQL path is DuckDB-verified 41/41 |
 | 3 | `zig-server` + harness entry | `mvn -Doffload.engines=zig test` passes the four IT suites |
 | 4 | TPC-H sweep | `TpchBenchmarkIT` coverage table in `coverage.md`; gaps filed as engine issues |
 | 5 | Timings + follow-ups | SF1/SF10 rows next to the other engines |
