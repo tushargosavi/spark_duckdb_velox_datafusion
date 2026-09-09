@@ -81,7 +81,35 @@ Spark → SubstraitTranslator ──Flight Ticket (proto bytes)──▶ zig-ser
 
 ## Engine-side work (`sql_engine_zig`)
 
-### 1. Library target + C API (`src/capi.zig`, `include/sqlengine.h`)
+### 1. Library target + C API (`src/capi.zig`, `include/sqlengine.h`) — **landed** (sql_engine_zig-bv2)
+
+`zig build lib` writes `zig-out/lib/libsqlengine.a` and `zig-out/include/sqlengine.h`.
+The shipped surface is the sketch below plus three additions experience asked
+for: `sqlz_engine_set_path_prefix` (a plan's embedded absolute paths need not
+be where the server sees the same data), and `sqlz_result_row_count` /
+`sqlz_result_column_count` for callers that only need a count.
+
+Two properties the Flight server can rely on:
+
+- **Exported batches outlive their result.** `arrow_export` copies buffers, so
+  `sqlz_result_free` may be called as soon as the batches have been moved out.
+  The C++ shell can therefore release the query's whole arena before it starts
+  streaming.
+- **One engine per process.** It owns the worker pool; requests are serialised
+  on an internal mutex, so the handle is safe to share across gRPC threads.
+
+`zig build capi-smoke` compiles `examples/capi_smoke.c` against the library and
+runs it, which is the ABI gate: Zig's own tests can call the exported functions
+but only a C compiler confirms that C agrees on layout and calling convention.
+
+Verified: all 22 TPC-H plans run through the C API, and separately through a
+C++ consumer that imports each result with `arrow::ImportSchema` +
+`ImportRecordBatch` + `ValidateFull()` on Arrow 25 — the exact path
+`zig-server`'s `DoGet` will take. Values were spot-checked against DuckDB.
+
+The original sketch follows.
+
+### 1a. Original sketch
 
 `zig build lib -Doptimize=ReleaseFast` → `zig-out/lib/libsqlengine.a`. The root
 module imports `query`, `plan/physical`, `common/catalog`, `common/source`,
@@ -270,13 +298,12 @@ pattern with the lazy parquet split path.
 
 ## Known risks
 
-1. **Zig↔C++ link surface** — Zig 0.16 static lib with libc; the lib root must
-   not transitively pull `readline`. Verify with a tiny C consumer before the
-   Flight shell exists. Confirmed 2026-09-09: the library must be built with
-   `zig build-lib -fcompiler-rt -lc`, or linking with `g++`/`ld` fails on
-   `undefined reference to __zig_probe_stack` (pulled in by std's debug and
-   sort paths). With that flag a 9-column exported batch imported cleanly via
-   `arrow::ImportSchema` + `ImportRecordBatch` + `ValidateFull()` on Arrow 25.
+1. ~~**Zig↔C++ link surface**~~ — resolved. The library sets
+   `bundle_compiler_rt`, without which `g++`/`ld` fails on `undefined
+   reference to __zig_probe_stack` (pulled in by std's debug and sort paths).
+   Link it as `c++ server.cc libsqlengine.a -lpthread`. The lib root imports
+   `query`/`substrait`/`table_loader` and never touches the REPL, so `readline`
+   does not come along.
 2. ~~**Arrow ownership**~~ — resolved in the export module: each top-level
    `ArrowSchema`/`ArrowArray` owns one arena freed by its `release`, children
    only mark themselves released, and all buffers are copied. Leak-checked in
@@ -300,6 +327,18 @@ pattern with the lazy parquet split path.
    sequentially, but the C API should still serialize requests with a mutex
    until the pool is proven reentrant.
 
+## Status (2026-09-09)
+
+Every engine-side task is done: `sql_engine_zig-tc7` (Arrow export),
+`sql_engine_zig-3fz` (non-SQL execution entry), `sql_engine_zig-y7w` (string
+predicates), `sql_engine_zig-m1x` (Substrait consumer) and
+`sql_engine_zig-bv2` (library + C API). All 22 TPC-H plans translate, execute
+and import into Arrow C++ with values matching DuckDB.
+
+What remains is entirely in **this** repo: the `zig-server` Flight shell on
+port 33336, `bin/zig-server.sh`, the `OffloadEngine` entry, and then the
+round-trip suites and benchmark.
+
 ## Scope — first increment
 
 In scope:
@@ -318,7 +357,7 @@ decode, footer cache across requests, logical Sort/Limit nodes in the engine.
 
 | # | Deliverable | Gate |
 |---|---|---|
-| 1 | `zig build lib` + C API skeleton + Arrow export | A 30-line C program links the lib, runs a memory-table query, prints rows via `ArrowArray`. Arrow export and the non-SQL execution entry landed 2026-09-09; the `lib` target and C API remain |
+| 1 | `zig build lib` + C API skeleton + Arrow export | **Met 2026-09-09.** `zig build capi-smoke` links `examples/capi_smoke.c` against `libsqlengine.a`, runs a real Substrait plan against parquet and prints rows via `ArrowArray` |
 | 2 | Substrait JSON decoder + translator + `executeLogicalPlan` | **Met 2026-09-09.** All 22 dumps run against `data/tpch/sf0.05`; every query matches the SQL path cell for cell, and the SQL path is DuckDB-verified 41/41 |
 | 3 | `zig-server` + harness entry | `mvn -Doffload.engines=zig test` passes the four IT suites |
 | 4 | TPC-H sweep | `TpchBenchmarkIT` coverage table in `coverage.md`; gaps filed as engine issues |
