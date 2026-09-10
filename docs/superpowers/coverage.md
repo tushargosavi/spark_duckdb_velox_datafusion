@@ -205,33 +205,34 @@ execution. Earlier runs offloaded 4, 7, 11, 15, 16, 18, then 21.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 15166 | 7334 | 4 | ✅ |
-| Q2 | 3871 | 12166 | 100 | ✅ |
-| Q3 | 6342 | 20958 | 10 | ✅ |
-| Q4 | 6649 | 13526 | 5 | ✅ |
-| Q5 | 8810 | 29101 | 5 | ✅ |
-| Q6 | 1278 | 2519 | 1 | ✅ |
-| Q7 | 9074 | 44219 | 4 | ✅ |
-| Q8 | 5105 | 53395 | 2 | ✅ |
-| Q9 | 9338 | 91786 | 175 | ✅ |
-| Q10 | 5564 | 19262 | 20 | ✅ |
-| Q11 | 2005 | 15025 | 0 | ✅ |
-| Q12 | 3730 | 25266 | 2 | ✅ |
-| Q13 | 5572 | 11982 | 46 | ✅ |
-| Q14 | 2245 | 4786 | 1 | ✅ |
-| Q15 | 3923 | 4819 | 1 | ✅ |
-| Q16 | 3447 | 6094 | 27840 | ✅ |
-| Q17 | 13646 | 38249 | 1 | ✅ |
-| Q18 | 14627 | 57404 | 100 | ✅ |
-| Q19 | 2823 | 11150 | 1 | ✅ |
-| Q20 | 2600 | 11057 | 1804 | ✅ |
-| Q21 | 41893 | 52840 | 100 | ✅ |
-| Q22 | 3575 | 7884 | 7 | ✅ |
+| Q1 | 15978 | 7457 | 4 | ✅ |
+| Q2 | 3522 | 13365 | 100 | ✅ |
+| Q3 | 5899 | 17477 | 10 | ✅ |
+| Q4 | 6099 | 13602 | 5 | ✅ |
+| Q5 | 8550 | 27959 | 5 | ✅ |
+| Q6 | 1207 | 2861 | 1 | ✅ |
+| Q7 | 8653 | 31766 | 4 | ✅ |
+| Q8 | 4596 | 39769 | 2 | ✅ |
+| Q9 | 8408 | 55669 | 175 | ✅ |
+| Q10 | 6200 | 18307 | 20 | ✅ |
+| Q11 | 1737 | 13061 | 0 | ✅ |
+| Q12 | 3405 | 24484 | 2 | ✅ |
+| Q13 | 5997 | 11204 | 46 | ✅ |
+| Q14 | 2240 | 4535 | 1 | ✅ |
+| Q15 | 3377 | 4764 | 1 | ✅ |
+| Q16 | 3276 | 5594 | 27840 | ✅ |
+| Q17 | 10895 | 42478 | 1 | ✅ |
+| Q18 | 13994 | 50486 | 100 | ✅ |
+| Q19 | 2251 | 11005 | 1 | ✅ |
+| Q20 | 2472 | 14348 | 1804 | ✅ |
+| Q21 | 43667 | 55543 | 100 | ✅ |
+| Q22 | 2694 | 8600 | 7 | ✅ |
 
 With every query fitting, this engine's SF10 row is now comparable with
 the other three engines' 22/22; it is the slowest of the four on most
-queries (1.1–10× Spark), with Q9's partition passes and the wide
-lineitem joins (Q7, Q8) at the far end.
+queries (1.1–10× Spark), with the wide lineitem joins (Q8, Q9) at the far
+end. Partition passes now rebuild only the partitioned relation and reuse
+the others, which took Q9 from 92 s to 56 s and Q7 from 44 s to 32 s.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
