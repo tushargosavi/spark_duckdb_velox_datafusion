@@ -262,6 +262,45 @@ slower on Q6, so the knob stays off; the narrow ids gained about 5 % on
 Q9 and nothing measurable elsewhere. Batch granularity is not where the
 remaining time goes.
 
+The Parquet reader then went vectorised (engine 7925b61, 2026-09-10):
+definition levels, dictionary indices and PLAIN values decode a page at a
+time (bit-packed runs unpacked eight values at a time with the bit width
+fixed at compile time), pages without NULLs land straight in the output
+array, strings are copied once, Snappy match copies are memcpy-sized, and
+only the projected column chunks are read from the file rather than the
+whole row group. A glibc tuning (higher trim and mmap thresholds) went with
+it, since the smaller per-split buffers had made the task arenas' resets
+return and re-fault memory every row group. The run below is 22/22 with
+every query faster than the previous one: 42748 ms summed engine time against
+Spark's 155132 ms, Q1 from 4.2 s to 2.2 s, Q9 from 6.0 s to 3.8 s, Q21 from
+11.0 s to 9.2 s, and Q19 (1.37 s against Spark's 2.07 s) now also ahead,
+so all twenty-two beat Spark's own execution.
+
+| Query | Spark ms | Zig exec ms | rows | match |
+|---|---|---|---|---|
+| Q1 | 14776 | 2226 | 4 | ✅ |
+| Q2 | 3779 | 556 | 100 | ✅ |
+| Q3 | 6332 | 1405 | 10 | ✅ |
+| Q4 | 5393 | 2036 | 5 | ✅ |
+| Q5 | 8577 | 1716 | 5 | ✅ |
+| Q6 | 1155 | 405 | 1 | ✅ |
+| Q7 | 9218 | 2514 | 4 | ✅ |
+| Q8 | 4148 | 1193 | 2 | ✅ |
+| Q9 | 8024 | 3808 | 175 | ✅ |
+| Q10 | 4732 | 2143 | 20 | ✅ |
+| Q11 | 1452 | 323 | 0 | ✅ |
+| Q12 | 2835 | 1858 | 2 | ✅ |
+| Q13 | 5558 | 1701 | 46 | ✅ |
+| Q14 | 2122 | 546 | 1 | ✅ |
+| Q15 | 3446 | 494 | 1 | ✅ |
+| Q16 | 2942 | 286 | 27840 | ✅ |
+| Q17 | 10329 | 4611 | 1 | ✅ |
+| Q18 | 13289 | 3156 | 100 | ✅ |
+| Q19 | 2067 | 1374 | 1 | ✅ |
+| Q20 | 2201 | 547 | 1804 | ✅ |
+| Q21 | 40321 | 9167 | 100 | ✅ |
+| Q22 | 2436 | 683 | 7 | ✅ |
+
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
 on substrait-spark 0.93.0 `AggregateRel` plans (reproduced standalone for
