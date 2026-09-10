@@ -185,7 +185,7 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**TPC-H at SF10: 21 of 22 offloaded**, every one matching Spark
+**TPC-H at SF10: 22 of 22 offloaded**, every one matching Spark
 (`TPCH_DIR=../bench/data/sf10`, same harness, server under
 `ZIG_ENGINE_MEMORY_LIMIT_MB=20000` and `SQL_ENGINE_JOIN_BUILD_BUDGET_MB=2000`).
 The cap is lower than at SF1 because Spark's own JVM is resident at several
@@ -197,40 +197,41 @@ build budget makes the engine run a hash join whose build side would exceed
 Q18 and Q21 fit once the engine's aggregate table went column-wise; Q16
 once the translator recognised Spark's null-aware anti join; Q11 and Q22
 once the join chain took a keyless (nested-loop) step for a one-row scalar
-subquery. Q11 legitimately returns zero rows at SF10 (its fixed threshold),
-as it does on every engine. 1 of the twenty-one beat Spark's own
-execution. Earlier runs offloaded 4, 7, 11, 15, 16, then 18.
+subquery; Q20 once the translator derived the nested join under its semi
+join into a relation the engine materialises first. Q11 legitimately
+returns zero rows at SF10 (its fixed threshold), as it does on every
+engine. 1 of the twenty-two (Q01) beat Spark's own
+execution. Earlier runs offloaded 4, 7, 11, 15, 16, 18, then 21.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 15608 | 7483 | 4 | ✅ |
-| Q2 | 3475 | 13612 | 100 | ✅ |
-| Q3 | 6420 | 20932 | 10 | ✅ |
-| Q4 | 6781 | 13387 | 5 | ✅ |
-| Q5 | 9512 | 30014 | 5 | ✅ |
-| Q6 | 1176 | 2821 | 1 | ✅ |
-| Q7 | 9431 | 43277 | 4 | ✅ |
-| Q8 | 4337 | 49672 | 2 | ✅ |
-| Q9 | 8482 | 87993 | 175 | ✅ |
-| Q10 | 5111 | 18762 | 20 | ✅ |
-| Q11 | 1992 | 14349 | 0 | ✅ |
-| Q12 | 3382 | 30243 | 2 | ✅ |
-| Q13 | 6384 | 13223 | 46 | ✅ |
-| Q14 | 2328 | 5320 | 1 | ✅ |
-| Q15 | 3471 | 5699 | 1 | ✅ |
-| Q16 | 3387 | 6869 | 27840 | ✅ |
-| Q17 | 11659 | 37684 | 1 | ✅ |
-| Q18 | 14956 | 57503 | 100 | ✅ |
-| Q19 | 2696 | 10629 | 1 | ✅ |
-| Q21 | 43537 | 54798 | 100 | ✅ |
-| Q22 | 2424 | 8236 | 7 | ✅ |
-| Q20 | — | ❌ OutOfMemory | — | — |
+| Q1 | 15166 | 7334 | 4 | ✅ |
+| Q2 | 3871 | 12166 | 100 | ✅ |
+| Q3 | 6342 | 20958 | 10 | ✅ |
+| Q4 | 6649 | 13526 | 5 | ✅ |
+| Q5 | 8810 | 29101 | 5 | ✅ |
+| Q6 | 1278 | 2519 | 1 | ✅ |
+| Q7 | 9074 | 44219 | 4 | ✅ |
+| Q8 | 5105 | 53395 | 2 | ✅ |
+| Q9 | 9338 | 91786 | 175 | ✅ |
+| Q10 | 5564 | 19262 | 20 | ✅ |
+| Q11 | 2005 | 15025 | 0 | ✅ |
+| Q12 | 3730 | 25266 | 2 | ✅ |
+| Q13 | 5572 | 11982 | 46 | ✅ |
+| Q14 | 2245 | 4786 | 1 | ✅ |
+| Q15 | 3923 | 4819 | 1 | ✅ |
+| Q16 | 3447 | 6094 | 27840 | ✅ |
+| Q17 | 13646 | 38249 | 1 | ✅ |
+| Q18 | 14627 | 57404 | 100 | ✅ |
+| Q19 | 2823 | 11150 | 1 | ✅ |
+| Q20 | 2600 | 11057 | 1804 | ✅ |
+| Q21 | 41893 | 52840 | 100 | ✅ |
+| Q22 | 3575 | 7884 | 7 | ✅ |
 
-The one that does not fit, **Q20**, is a SEMI join whose right side is
-itself a join; only INNER absorbs a nested join, so the right side has to
-be materialised first (`sql_engine_zig-1td`). Until that lands this
-engine's SF10 numbers are not quite comparable with the other three
-engines' 22/22; the SF1 table above is the fair comparison for now.
+With every query fitting, this engine's SF10 row is now comparable with
+the other three engines' 22/22; it is the slowest of the four on most
+queries (1.1–10× Spark), with Q9's partition passes and the wide
+lineitem joins (Q7, Q8) at the far end.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
