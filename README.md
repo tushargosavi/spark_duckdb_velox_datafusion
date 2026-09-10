@@ -140,7 +140,8 @@ seven of them faster than Spark's own execution, under a 26 GB memory cap
 (`ZIG_ENGINE_MEMORY_LIMIT_MB`; a query that outgrows it fails cleanly and the
 server continues). All 22 run correctly at SF0.05. At SF10, under a 20 GB cap
 so Spark's JVM fits beside it and with a 2 GB join build budget (large build
-sides run in key-hash partition passes), all 22 offload and match Spark. The
+sides run in key-hash partition passes), all 22 offload and match Spark, and
+summed over the 22 queries the engine runs them in about half Spark's time. The
 per-query tables, what the engine fixes changed, and the remaining causes are
 in `docs/superpowers/coverage.md`.
 
