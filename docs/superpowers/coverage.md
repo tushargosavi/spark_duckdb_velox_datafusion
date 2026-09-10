@@ -185,7 +185,7 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**TPC-H at SF10: 16 of 22 offloaded**, every one matching Spark
+**TPC-H at SF10: 18 of 22 offloaded**, every one matching Spark
 (`TPCH_DIR=../bench/data/sf10`, same harness, server under
 `ZIG_ENGINE_MEMORY_LIMIT_MB=20000` and `SQL_ENGINE_JOIN_BUILD_BUDGET_MB=2000`).
 The cap is lower than at SF1 because Spark's own JVM is resident at several
@@ -193,33 +193,40 @@ gigabytes on the larger data and the harness kills the run outright when the
 machine runs low; a smaller engine cap turns that into per-query engine errors
 instead, which is what the other engines' SF10 rows were measured against. The
 build budget makes the engine run a hash join whose build side would exceed
-2 GB in several key-hash partition passes instead of holding it whole; that is
-what let Q9 in (it needed 10.6 GB on one worker before). The server survived
-all six failures and served the next query each time. Earlier runs offloaded
-4, 7, 11, then 15.
+2 GB in several key-hash partition passes instead of holding it whole (Q9).
+Q18 and Q21, whose 15M-group `lineitem` aggregates ran out of memory before,
+fit after the engine's aggregate table went column-wise (about 30 bytes per
+group for a count, 110 with a `count(distinct)` set, down from over 200) and
+its scans stopped decoding columns nobody reads; that last change is also why
+Q1, Q6, Q15 and Q17 are 2–4× faster than the previous run. 1 of the
+eighteen beat Spark's own execution. The server survived all four failures
+and served the next query each time. Earlier runs offloaded 4, 7, 11, 15,
+then 16.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 16504 | 17353 | 4 | ✅ |
-| Q2 | 3499 | 14546 | 100 | ✅ |
-| Q3 | 6429 | 23558 | 10 | ✅ |
-| Q4 | 6299 | 13499 | 5 | ✅ |
-| Q5 | 8353 | 31506 | 5 | ✅ |
-| Q6 | 1274 | 12817 | 1 | ✅ |
-| Q7 | 9630 | 41550 | 4 | ✅ |
-| Q8 | 4405 | 49696 | 2 | ✅ |
-| Q9 | 9296 | 92952 | 175 | ✅ |
-| Q10 | 5452 | 19678 | 20 | ✅ |
-| Q12 | 3085 | 27328 | 2 | ✅ |
-| Q13 | 5949 | 14021 | 46 | ✅ |
-| Q14 | 2168 | 5106 | 1 | ✅ |
-| Q15 | 3727 | 25299 | 1 | ✅ |
-| Q17 | 11572 | 73574 | 1 | ✅ |
-| Q19 | 2515 | 11292 | 1 | ✅ |
-| the other 6 | — | ❌ OutOfMemory | — | — |
+| Q1 | 18851 | 8629 | 4 | ✅ |
+| Q2 | 4606 | 17013 | 100 | ✅ |
+| Q3 | 7538 | 23498 | 10 | ✅ |
+| Q4 | 6988 | 14378 | 5 | ✅ |
+| Q5 | 9464 | 37905 | 5 | ✅ |
+| Q6 | 1693 | 2881 | 1 | ✅ |
+| Q7 | 9015 | 45158 | 4 | ✅ |
+| Q8 | 4819 | 51712 | 2 | ✅ |
+| Q9 | 9010 | 93449 | 175 | ✅ |
+| Q10 | 5486 | 19550 | 20 | ✅ |
+| Q12 | 3709 | 24948 | 2 | ✅ |
+| Q13 | 6733 | 13160 | 46 | ✅ |
+| Q14 | 2499 | 5691 | 1 | ✅ |
+| Q15 | 4041 | 6294 | 1 | ✅ |
+| Q17 | 12070 | 37886 | 1 | ✅ |
+| Q18 | 14271 | 61288 | 100 | ✅ |
+| Q19 | 3387 | 12738 | 1 | ✅ |
+| Q21 | 44904 | 57121 | 100 | ✅ |
+| the other 4 | — | ❌ OutOfMemory | — | — |
 
-The six that do not fit each land on the volcano operator tree for a
-different reason, diagnosed from the dumped plans and the engine's
+The four that do not fit each land on the volcano operator tree for a
+plan-shape reason, diagnosed from the dumped plans and the engine's
 `SQL_ENGINE_EXECMODE` output:
 
 - **Q16**: Spark plans `NOT IN (subquery)` as a left anti join on
@@ -234,15 +241,10 @@ different reason, diagnosed from the dumped plans and the engine's
 - **Q20**: a SEMI join whose right side is itself a join; only INNER absorbs
   a nested join, so the right side has to be materialised first
   (`sql_engine_zig-1td`).
-- **Q18, Q21**: both group `lineitem` by `l_orderkey`, 15M groups, and the
-  morsel GroupTable spends well over 200 bytes per group; Q21's
-  `count(distinct)` derived tables now run on the morsel aggregate but that
-  aggregate is what runs out of memory (`sql_engine_zig-h7o`).
 
 Until those land, this engine's SF10 numbers are not comparable with the
-other three engines' 22/22, and the sixteen that fit are 1.1–11× slower than
-Spark (Q9's partition passes re-scan the driver and the other builds, which
-is where its 93 s go). The SF1 table above is the fair comparison for now.
+other three engines' 22/22. The SF1 table above is the fair comparison for
+now.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**

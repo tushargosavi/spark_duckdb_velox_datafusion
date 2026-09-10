@@ -133,17 +133,17 @@ Each round-trip suite asserts the offloaded result equals Spark for every select
 | aggregate       | ✅     | ✅ | ✅ | ✅ |
 | join            | ✅     | ✅ | ✅ | ✅ |
 | TPC-H (22 queries, SF1) | **22/22** | **22/22** | **22/22** | **22/22** (see below) |
-| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **16/22** under a 20 GB cap (see below) |
+| TPC-H offload at SF10 | **22/22** | **22/22** | **22/22** | **18/22** under a 20 GB cap (see below) |
 
 The Zig engine offloads all 22 at SF1, each matching Spark row for row and
 seven of them faster than Spark's own execution, under a 26 GB memory cap
 (`ZIG_ENGINE_MEMORY_LIMIT_MB`; a query that outgrows it fails cleanly and the
 server continues). All 22 run correctly at SF0.05. At SF10, under a 20 GB cap
 so Spark's JVM fits beside it and with a 2 GB join build budget (large build
-sides run in key-hash partition passes), 16 offload and the rest fail cleanly:
-four are plan shapes the morsel join chain does not take yet (Spark's
+sides run in key-hash partition passes), 18 offload and the rest fail cleanly:
+all four are plan shapes the morsel join chain does not take yet (Spark's
 null-aware anti join, comparisons against a scalar subquery, a semi join over
-a nested join) and two are 15M-group aggregates over `lineitem`. The
+a nested join). The
 per-query tables, what the engine fixes changed, and the remaining causes are
 in `docs/superpowers/coverage.md`.
 
