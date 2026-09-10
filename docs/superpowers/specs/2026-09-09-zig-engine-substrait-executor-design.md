@@ -365,8 +365,8 @@ decode, footer cache across requests, logical Sort/Limit nodes in the engine.
 | 1 | `zig build lib` + C API skeleton + Arrow export | **Met 2026-09-09.** `zig build capi-smoke` links `examples/capi_smoke.c` against `libsqlengine.a`, runs a real Substrait plan against parquet and prints rows via `ArrowArray` |
 | 2 | Substrait JSON decoder + translator + `executeLogicalPlan` | **Met 2026-09-09.** All 22 dumps run against `data/tpch/sf0.05`; every query matches the SQL path cell for cell, and the SQL path is DuckDB-verified 41/41 |
 | 3 | `zig-server` + harness entry | `mvn -Doffload.engines=zig test` passes the four IT suites |
-| 4 | TPC-H sweep | **Met.** 21/22 at SF1 with every result matching Spark; the one gap (Q18) is a bushy join tree that runs on the volcano join and exceeds a 26 GB cap, open under `sql_engine_zig-7t1`. Table in `coverage.md` |
-| 5 | Timings + follow-ups | SF1 timings recorded; SF10 run from the same harness, 11/22 under a 20 GB cap after build/driver column pruning (see `coverage.md`/`README.md`) |
+| 4 | TPC-H sweep | **Met.** 22/22 at SF1 with every result matching Spark under a 26 GB cap (Q18 after bushy join trees were absorbed into the morsel chain, `sql_engine_zig-4v0`). Table in `coverage.md` |
+| 5 | Timings + follow-ups | SF1 timings recorded; SF10 run from the same harness, 15/22 under a 20 GB cap after column pruning, bushy-tree absorption and morsel derived tables (see `coverage.md`/`README.md`) |
 
 ## Success criteria
 
