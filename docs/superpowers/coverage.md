@@ -205,28 +205,28 @@ execution. Earlier runs offloaded 4, 7, 11, 15, 16, 18, then 21.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 16096 | 4135 | 4 | ✅ |
-| Q2 | 3955 | 804 | 100 | ✅ |
-| Q3 | 5566 | 2259 | 10 | ✅ |
-| Q4 | 5703 | 2688 | 5 | ✅ |
-| Q5 | 9300 | 2774 | 5 | ✅ |
-| Q6 | 1251 | 729 | 1 | ✅ |
-| Q7 | 9247 | 4675 | 4 | ✅ |
-| Q8 | 4086 | 2379 | 2 | ✅ |
-| Q9 | 7829 | 6604 | 175 | ✅ |
-| Q10 | 4875 | 3011 | 20 | ✅ |
-| Q11 | 1644 | 552 | 0 | ✅ |
-| Q12 | 3005 | 2985 | 2 | ✅ |
-| Q13 | 5297 | 2139 | 46 | ✅ |
-| Q14 | 2088 | 981 | 1 | ✅ |
-| Q15 | 3277 | 845 | 1 | ✅ |
-| Q16 | 3986 | 416 | 27840 | ✅ |
-| Q17 | 10761 | 5534 | 1 | ✅ |
-| Q18 | 13016 | 4445 | 100 | ✅ |
-| Q19 | 2027 | 2287 | 1 | ✅ |
-| Q20 | 2317 | 899 | 1804 | ✅ |
-| Q21 | 41547 | 14565 | 100 | ✅ |
-| Q22 | 2758 | 899 | 7 | ✅ |
+| Q1 | 14875 | 4164 | 4 | ✅ |
+| Q2 | 3484 | 688 | 100 | ✅ |
+| Q3 | 7079 | 2186 | 10 | ✅ |
+| Q4 | 6507 | 2825 | 5 | ✅ |
+| Q5 | 9052 | 2289 | 5 | ✅ |
+| Q6 | 1269 | 666 | 1 | ✅ |
+| Q7 | 9841 | 4216 | 4 | ✅ |
+| Q8 | 4965 | 2181 | 2 | ✅ |
+| Q9 | 8990 | 5993 | 175 | ✅ |
+| Q10 | 5423 | 2920 | 20 | ✅ |
+| Q11 | 1537 | 417 | 0 | ✅ |
+| Q12 | 3369 | 2907 | 2 | ✅ |
+| Q13 | 5581 | 2111 | 46 | ✅ |
+| Q14 | 2156 | 942 | 1 | ✅ |
+| Q15 | 3565 | 767 | 1 | ✅ |
+| Q16 | 2825 | 345 | 27840 | ✅ |
+| Q17 | 10699 | 5539 | 1 | ✅ |
+| Q18 | 14149 | 4116 | 100 | ✅ |
+| Q19 | 2438 | 2458 | 1 | ✅ |
+| Q20 | 2533 | 952 | 1804 | ✅ |
+| Q21 | 40390 | 11012 | 100 | ✅ |
+| Q22 | 2779 | 750 | 7 | ✅ |
 
 With every query fitting, this engine's SF10 row is comparable with the
 other three engines' 22/22. Five rounds of engine work after the first
@@ -240,12 +240,14 @@ two derived tables that aggregate the same scan by the same keys are
 computed in one pass with filtered measures, and the aggregate's final
 merge runs as 16 hash-partitioned tasks; and the join build side is
 bucketed by key hash across 16 parallel hash tasks instead of one thread
-hashing the whole relation. Over the runs Q9 went from 92 s to 6.6 s, Q8 from 53 s to 2.4 s, Q5 from
-29 s to 2.8 s, Q21 from 56 s to 14.6 s (Spark: 42 s), Q18 from 50 s to
-4.4 s, Q13 from 9.5 s to 2.1 s; the probe now carries row ids through the
-chain and gathers once at the end. 21 of the twenty-two beat Spark's
-own execution; the ones that do not are Q19. Summed over
-all 22, Spark takes 160 s and the engine 67 s.
+hashing the whole relation. Over the runs Q9 went from 92 s to 6.0 s, Q8 from 53 s to 2.2 s, Q5 from
+29 s to 2.3 s, Q21 from 56 s to 11.0 s (Spark: 40 s), Q18 from 50 s to
+4.1 s, Q13 from 9.5 s to 2.1 s; the probe now carries row ids through the
+chain, computes a slice's keys and hashes up front (integer keys straight
+from the column) and prefetches hash-table slots ahead of the lookups.
+21 of the twenty-two beat Spark's own execution; the ones that do not
+are Q19. Summed over all 22, Spark takes 164 s and the
+engine 60 s.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
