@@ -185,7 +185,7 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**TPC-H at SF10: 18 of 22 offloaded**, every one matching Spark
+**TPC-H at SF10: 21 of 22 offloaded**, every one matching Spark
 (`TPCH_DIR=../bench/data/sf10`, same harness, server under
 `ZIG_ENGINE_MEMORY_LIMIT_MB=20000` and `SQL_ENGINE_JOIN_BUILD_BUDGET_MB=2000`).
 The cap is lower than at SF1 because Spark's own JVM is resident at several
@@ -194,57 +194,43 @@ machine runs low; a smaller engine cap turns that into per-query engine errors
 instead, which is what the other engines' SF10 rows were measured against. The
 build budget makes the engine run a hash join whose build side would exceed
 2 GB in several key-hash partition passes instead of holding it whole (Q9).
-Q18 and Q21, whose 15M-group `lineitem` aggregates ran out of memory before,
-fit after the engine's aggregate table went column-wise (about 30 bytes per
-group for a count, 110 with a `count(distinct)` set, down from over 200) and
-its scans stopped decoding columns nobody reads; that last change is also why
-Q1, Q6, Q15 and Q17 are 2–4× faster than the previous run. 1 of the
-eighteen beat Spark's own execution. The server survived all four failures
-and served the next query each time. Earlier runs offloaded 4, 7, 11, 15,
-then 16.
+Q18 and Q21 fit once the engine's aggregate table went column-wise; Q16
+once the translator recognised Spark's null-aware anti join; Q11 and Q22
+once the join chain took a keyless (nested-loop) step for a one-row scalar
+subquery. Q11 legitimately returns zero rows at SF10 (its fixed threshold),
+as it does on every engine. 1 of the twenty-one beat Spark's own
+execution. Earlier runs offloaded 4, 7, 11, 15, 16, then 18.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 18851 | 8629 | 4 | ✅ |
-| Q2 | 4606 | 17013 | 100 | ✅ |
-| Q3 | 7538 | 23498 | 10 | ✅ |
-| Q4 | 6988 | 14378 | 5 | ✅ |
-| Q5 | 9464 | 37905 | 5 | ✅ |
-| Q6 | 1693 | 2881 | 1 | ✅ |
-| Q7 | 9015 | 45158 | 4 | ✅ |
-| Q8 | 4819 | 51712 | 2 | ✅ |
-| Q9 | 9010 | 93449 | 175 | ✅ |
-| Q10 | 5486 | 19550 | 20 | ✅ |
-| Q12 | 3709 | 24948 | 2 | ✅ |
-| Q13 | 6733 | 13160 | 46 | ✅ |
-| Q14 | 2499 | 5691 | 1 | ✅ |
-| Q15 | 4041 | 6294 | 1 | ✅ |
-| Q17 | 12070 | 37886 | 1 | ✅ |
-| Q18 | 14271 | 61288 | 100 | ✅ |
-| Q19 | 3387 | 12738 | 1 | ✅ |
-| Q21 | 44904 | 57121 | 100 | ✅ |
-| the other 4 | — | ❌ OutOfMemory | — | — |
+| Q1 | 15608 | 7483 | 4 | ✅ |
+| Q2 | 3475 | 13612 | 100 | ✅ |
+| Q3 | 6420 | 20932 | 10 | ✅ |
+| Q4 | 6781 | 13387 | 5 | ✅ |
+| Q5 | 9512 | 30014 | 5 | ✅ |
+| Q6 | 1176 | 2821 | 1 | ✅ |
+| Q7 | 9431 | 43277 | 4 | ✅ |
+| Q8 | 4337 | 49672 | 2 | ✅ |
+| Q9 | 8482 | 87993 | 175 | ✅ |
+| Q10 | 5111 | 18762 | 20 | ✅ |
+| Q11 | 1992 | 14349 | 0 | ✅ |
+| Q12 | 3382 | 30243 | 2 | ✅ |
+| Q13 | 6384 | 13223 | 46 | ✅ |
+| Q14 | 2328 | 5320 | 1 | ✅ |
+| Q15 | 3471 | 5699 | 1 | ✅ |
+| Q16 | 3387 | 6869 | 27840 | ✅ |
+| Q17 | 11659 | 37684 | 1 | ✅ |
+| Q18 | 14956 | 57503 | 100 | ✅ |
+| Q19 | 2696 | 10629 | 1 | ✅ |
+| Q21 | 43537 | 54798 | 100 | ✅ |
+| Q22 | 2424 | 8236 | 7 | ✅ |
+| Q20 | — | ❌ OutOfMemory | — | — |
 
-The four that do not fit each land on the volcano operator tree for a
-plan-shape reason, diagnosed from the dumped plans and the engine's
-`SQL_ENGINE_EXECMODE` output:
-
-- **Q16**: Spark plans `NOT IN (subquery)` as a left anti join on
-  `(a = b) OR isnull(a = b)`; the translator passes the OR through, so the
-  chain finds no equi key. The chain already runs null-aware ANTI steps for
-  the SQL path; the translator has to recognise the pattern
-  (`sql_engine_zig-iaf`).
-- **Q11, Q22**: a comparison against a one-row scalar-subquery aggregate
-  (Q11 as a cross join, Q22 as an inner join on `cast(c_acctbal) > avg`),
-  which has no equi key. The chain needs a keyless step for a tiny build
-  side (`sql_engine_zig-2vp`).
-- **Q20**: a SEMI join whose right side is itself a join; only INNER absorbs
-  a nested join, so the right side has to be materialised first
-  (`sql_engine_zig-1td`).
-
-Until those land, this engine's SF10 numbers are not comparable with the
-other three engines' 22/22. The SF1 table above is the fair comparison for
-now.
+The one that does not fit, **Q20**, is a SEMI join whose right side is
+itself a join; only INNER absorbs a nested join, so the right side has to
+be materialised first (`sql_engine_zig-1td`). Until that lands this
+engine's SF10 numbers are not quite comparable with the other three
+engines' 22/22; the SF1 table above is the fair comparison for now.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
