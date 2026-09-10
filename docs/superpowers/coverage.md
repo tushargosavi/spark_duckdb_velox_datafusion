@@ -205,41 +205,42 @@ execution. Earlier runs offloaded 4, 7, 11, 15, 16, 18, then 21.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 15015 | 8619 | 4 | ✅ |
-| Q2 | 3802 | 2387 | 100 | ✅ |
-| Q3 | 6488 | 7384 | 10 | ✅ |
-| Q4 | 5457 | 13407 | 5 | ✅ |
-| Q5 | 8671 | 5513 | 5 | ✅ |
-| Q6 | 1148 | 4606 | 1 | ✅ |
-| Q7 | 9779 | 14592 | 4 | ✅ |
-| Q8 | 4201 | 7559 | 2 | ✅ |
-| Q9 | 9018 | 20380 | 175 | ✅ |
-| Q10 | 5113 | 7099 | 20 | ✅ |
-| Q11 | 1816 | 1127 | 0 | ✅ |
-| Q12 | 3159 | 9767 | 2 | ✅ |
-| Q13 | 6184 | 9365 | 46 | ✅ |
-| Q14 | 1878 | 3409 | 1 | ✅ |
-| Q15 | 4162 | 5179 | 1 | ✅ |
-| Q16 | 3254 | 937 | 27840 | ✅ |
-| Q17 | 10853 | 13210 | 1 | ✅ |
-| Q18 | 13287 | 21410 | 100 | ✅ |
-| Q19 | 2392 | 9153 | 1 | ✅ |
-| Q20 | 2253 | 2921 | 1804 | ✅ |
-| Q21 | 42965 | 37496 | 100 | ✅ |
-| Q22 | 2873 | 7450 | 7 | ✅ |
+| Q1 | 14519 | 4029 | 4 | ✅ |
+| Q2 | 3479 | 1357 | 100 | ✅ |
+| Q3 | 5394 | 4260 | 10 | ✅ |
+| Q4 | 7787 | 8172 | 5 | ✅ |
+| Q5 | 8927 | 3362 | 5 | ✅ |
+| Q6 | 1244 | 801 | 1 | ✅ |
+| Q7 | 9061 | 8970 | 4 | ✅ |
+| Q8 | 4082 | 3758 | 2 | ✅ |
+| Q9 | 8459 | 13091 | 175 | ✅ |
+| Q10 | 5026 | 3916 | 20 | ✅ |
+| Q11 | 1383 | 485 | 0 | ✅ |
+| Q12 | 3367 | 2880 | 2 | ✅ |
+| Q13 | 5362 | 8941 | 46 | ✅ |
+| Q14 | 2195 | 1521 | 1 | ✅ |
+| Q15 | 3228 | 1412 | 1 | ✅ |
+| Q16 | 3010 | 532 | 27840 | ✅ |
+| Q17 | 10421 | 11078 | 1 | ✅ |
+| Q18 | 14036 | 16834 | 100 | ✅ |
+| Q19 | 2339 | 3913 | 1 | ✅ |
+| Q20 | 2400 | 1041 | 1804 | ✅ |
+| Q21 | 41809 | 33783 | 100 | ✅ |
+| Q22 | 3025 | 8326 | 7 | ✅ |
 
 With every query fitting, this engine's SF10 row is comparable with the
-other three engines' 22/22. Two engine changes after the first 22/22 run
-moved most of the table: an all-INNER chain is now driven from its largest
-relation (Spark's plans drove q21 from supplier and hashed lineitem), and
-the probe pipelines reuse a per-worker scratch arena per 1024-row slice
-instead of mapping and unmapping a fresh one per 128 rows, which had cost
-more system time than user time and left eight workers no faster than one.
-Q9 went from 92 s to 20 s over the two runs, Q8 from 53 s to 7.6 s, Q5
-from 29 s to 5.5 s, Q21 from 56 s to 37 s (now under Spark's 43 s), and
-Q18 from 50 s to 21 s from applying a nested semi join while its relation
-is built. 6 of the twenty-two (Q1, Q2, Q5, Q11, Q16, Q21) beat Spark's own execution;
-summed over all 22, Spark takes 164 s and the engine 213 s.
+other three engines' 22/22. Three rounds of engine work after the first
+22/22 run moved most of the table: an all-INNER chain is driven from its
+largest relation (Spark's plans drove q21 from supplier and hashed
+lineitem); the probe pipelines reuse per-worker scratch arenas per
+1024-row slice; and the build hash table became open addressing with
+integer keys stored inline, probe loops reuse one key buffer, and large
+buffers come from malloc rather than being unmapped and re-faulted on
+every reuse (q21 at SF1 took 811k minor faults for a 360 MB peak). Over
+the three runs Q9 went from 92 s to 13 s, Q8 from 53 s to 3.8 s, Q5 from
+29 s to 3.4 s, Q21 from 56 s to 34 s (Spark: 42 s), Q18 from 50 s to
+17 s. 15 of the twenty-two (Q1, Q2, Q3, Q5, Q6, Q7, Q8, Q10, Q11, Q12, Q14, Q15, Q16, Q20, Q21) now beat Spark's own
+execution; summed over all 22, Spark takes 161 s and the engine 142 s.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
