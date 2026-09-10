@@ -205,34 +205,37 @@ execution. Earlier runs offloaded 4, 7, 11, 15, 16, 18, then 21.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 15978 | 7457 | 4 | ✅ |
-| Q2 | 3522 | 13365 | 100 | ✅ |
-| Q3 | 5899 | 17477 | 10 | ✅ |
-| Q4 | 6099 | 13602 | 5 | ✅ |
-| Q5 | 8550 | 27959 | 5 | ✅ |
-| Q6 | 1207 | 2861 | 1 | ✅ |
-| Q7 | 8653 | 31766 | 4 | ✅ |
-| Q8 | 4596 | 39769 | 2 | ✅ |
-| Q9 | 8408 | 55669 | 175 | ✅ |
-| Q10 | 6200 | 18307 | 20 | ✅ |
-| Q11 | 1737 | 13061 | 0 | ✅ |
-| Q12 | 3405 | 24484 | 2 | ✅ |
-| Q13 | 5997 | 11204 | 46 | ✅ |
-| Q14 | 2240 | 4535 | 1 | ✅ |
-| Q15 | 3377 | 4764 | 1 | ✅ |
-| Q16 | 3276 | 5594 | 27840 | ✅ |
-| Q17 | 10895 | 42478 | 1 | ✅ |
-| Q18 | 13994 | 50486 | 100 | ✅ |
-| Q19 | 2251 | 11005 | 1 | ✅ |
-| Q20 | 2472 | 14348 | 1804 | ✅ |
-| Q21 | 43667 | 55543 | 100 | ✅ |
-| Q22 | 2694 | 8600 | 7 | ✅ |
+| Q1 | 14749 | 7602 | 4 | ✅ |
+| Q2 | 3682 | 11938 | 100 | ✅ |
+| Q3 | 6652 | 17943 | 10 | ✅ |
+| Q4 | 6603 | 12746 | 5 | ✅ |
+| Q5 | 8667 | 29315 | 5 | ✅ |
+| Q6 | 1334 | 2786 | 1 | ✅ |
+| Q7 | 8980 | 30649 | 4 | ✅ |
+| Q8 | 4924 | 41459 | 2 | ✅ |
+| Q9 | 8241 | 57087 | 175 | ✅ |
+| Q10 | 5210 | 19830 | 20 | ✅ |
+| Q11 | 1918 | 14244 | 0 | ✅ |
+| Q12 | 3179 | 23287 | 2 | ✅ |
+| Q13 | 5561 | 11297 | 46 | ✅ |
+| Q14 | 2118 | 4746 | 1 | ✅ |
+| Q15 | 3446 | 4848 | 1 | ✅ |
+| Q16 | 3145 | 4873 | 27840 | ✅ |
+| Q17 | 10906 | 34847 | 1 | ✅ |
+| Q18 | 13902 | 22578 | 100 | ✅ |
+| Q19 | 2412 | 10276 | 1 | ✅ |
+| Q20 | 2267 | 9303 | 1804 | ✅ |
+| Q21 | 41588 | 55768 | 100 | ✅ |
+| Q22 | 2924 | 8150 | 7 | ✅ |
 
 With every query fitting, this engine's SF10 row is now comparable with
 the other three engines' 22/22; it is the slowest of the four on most
 queries (1.1–10× Spark), with the wide lineitem joins (Q8, Q9) at the far
 end. Partition passes now rebuild only the partitioned relation and reuse
-the others, which took Q9 from 92 s to 56 s and Q7 from 44 s to 32 s.
+the others, which took Q9 from 92 s to 56 s and Q7 from 44 s to 32 s; a
+semi join nested under a build relation is now applied while that
+relation is built, which took Q18 from 50 s to 23 s (it no longer hashes
+all of orders and lineitem to keep a few hundred rows of each).
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
