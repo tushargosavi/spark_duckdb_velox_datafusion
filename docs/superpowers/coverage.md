@@ -249,6 +249,19 @@ from the column) and prefetches hash-table slots ahead of the lookups.
 are Q19. Summed over all 22, Spark takes 164 s and the
 engine 60 s.
 
+A later run (engine ab95ee0, 2026-09-10) checked two scan-side ideas: a
+knob that cuts each decoded Parquet row group into smaller batches
+(`SQL_ENGINE_SCAN_BATCH_ROWS`, zero-copy views of the row group) and
+narrower 32-bit row ids on the join probe. Neither moved the table: with
+the knob off (its default) the run was 22/22 again at 62 s summed engine
+time against Spark's 159 s, every query within run-to-run variance of the
+table above (Q9 5.3 s, Q7 3.8 s, Q21 13.2 s in a run whose Spark Q21 was
+also 2 s slower). Direct C API timing at SF10 put 16384-row batches within
+noise of whole row groups on Q1, Q9 and Q21, and 4096-row batches 75 %
+slower on Q6, so the knob stays off; the narrow ids gained about 5 % on
+Q9 and nothing measurable elsewhere. Batch granularity is not where the
+remaining time goes.
+
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
 on substrait-spark 0.93.0 `AggregateRel` plans (reproduced standalone for
