@@ -109,7 +109,9 @@ back over the Arrow C Data Interface. The Substrait consumer itself lives in the
 engine repo (`src/substrait/`). Port override: `ZIG_FLIGHT_PORT`; worker count:
 `ZIG_ENGINE_THREADS`; `ZIG_ENGINE_MEMORY_LIMIT_MB` caps the process's address space so
 a runaway query fails with a clean engine error instead of taking the server (and
-every later benchmark query) down. `ZIG_PATH_PREFIX_FROM`/`ZIG_PATH_PREFIX_TO` rewrite a
+every later benchmark query) down; `SQL_ENGINE_JOIN_BUILD_BUDGET_MB` makes the engine
+run a hash join whose build side would exceed that many MB in several partition
+passes instead (slower, bounded memory). `ZIG_PATH_PREFIX_FROM`/`ZIG_PATH_PREFIX_TO` rewrite a
 leading path prefix, for when a plan's embedded absolute paths differ from where
 the server sees the same data. C++ tests, including a Flight round-trip over
 every dumped TPC-H plan: `ctest --test-dir zig-server/build`. See
