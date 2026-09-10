@@ -185,45 +185,64 @@ against its own SQL path cell for cell (that path is DuckDB-verified 41/41),
 through the C API, and through a C++ consumer that imports every result with
 `ImportSchema` + `ImportRecordBatch` + `ValidateFull`.
 
-**TPC-H at SF10: 15 of 22 offloaded**, every one matching Spark
+**TPC-H at SF10: 16 of 22 offloaded**, every one matching Spark
 (`TPCH_DIR=../bench/data/sf10`, same harness, server under
-`ZIG_ENGINE_MEMORY_LIMIT_MB=20000`). The cap is lower than at SF1 because
-Spark's own JVM is resident at several gigabytes on the larger data and the
-harness kills the run outright when the machine runs low; a smaller engine cap
-turns that into per-query engine errors instead, which is what the other
-engines' SF10 rows were measured against. The server survived all seven
-failures and served the next query each time. Earlier runs offloaded 4, 7,
-then 11.
+`ZIG_ENGINE_MEMORY_LIMIT_MB=20000` and `SQL_ENGINE_JOIN_BUILD_BUDGET_MB=2000`).
+The cap is lower than at SF1 because Spark's own JVM is resident at several
+gigabytes on the larger data and the harness kills the run outright when the
+machine runs low; a smaller engine cap turns that into per-query engine errors
+instead, which is what the other engines' SF10 rows were measured against. The
+build budget makes the engine run a hash join whose build side would exceed
+2 GB in several key-hash partition passes instead of holding it whole; that is
+what let Q9 in (it needed 10.6 GB on one worker before). The server survived
+all six failures and served the next query each time. Earlier runs offloaded
+4, 7, 11, then 15.
 
 | Query | Spark ms | Zig exec ms | rows | match |
 |---|---|---|---|---|
-| Q1 | 21012 | 25281 | 4 | ✅ |
-| Q2 | 4563 | 19620 | 100 | ✅ |
-| Q3 | 6466 | 14863 | 10 | ✅ |
-| Q4 | 5470 | 12781 | 5 | ✅ |
-| Q5 | 9763 | 24117 | 5 | ✅ |
-| Q6 | 1138 | 12579 | 1 | ✅ |
-| Q7 | 9079 | 27892 | 4 | ✅ |
-| Q8 | 4630 | 37787 | 2 | ✅ |
-| Q10 | 6243 | 13914 | 20 | ✅ |
-| Q12 | 3683 | 12261 | 2 | ✅ |
-| Q13 | 6259 | 15062 | 46 | ✅ |
-| Q14 | 2122 | 5066 | 1 | ✅ |
-| Q15 | 3587 | 33227 | 1 | ✅ |
-| Q17 | 12550 | 65640 | 1 | ✅ |
-| Q19 | 2539 | 12548 | 1 | ✅ |
-| the other 7 | — | ❌ OutOfMemory | — | — |
+| Q1 | 16504 | 17353 | 4 | ✅ |
+| Q2 | 3499 | 14546 | 100 | ✅ |
+| Q3 | 6429 | 23558 | 10 | ✅ |
+| Q4 | 6299 | 13499 | 5 | ✅ |
+| Q5 | 8353 | 31506 | 5 | ✅ |
+| Q6 | 1274 | 12817 | 1 | ✅ |
+| Q7 | 9630 | 41550 | 4 | ✅ |
+| Q8 | 4405 | 49696 | 2 | ✅ |
+| Q9 | 9296 | 92952 | 175 | ✅ |
+| Q10 | 5452 | 19678 | 20 | ✅ |
+| Q12 | 3085 | 27328 | 2 | ✅ |
+| Q13 | 5949 | 14021 | 46 | ✅ |
+| Q14 | 2168 | 5106 | 1 | ✅ |
+| Q15 | 3727 | 25299 | 1 | ✅ |
+| Q17 | 11572 | 73574 | 1 | ✅ |
+| Q19 | 2515 | 11292 | 1 | ✅ |
+| the other 6 | — | ❌ OutOfMemory | — | — |
 
-The seven that do not fit each still hold a whole relation somewhere:
-`count(distinct)` derived tables over `lineitem` on the volcano aggregate
-(Q16, Q21 — `sql_engine_zig-41k`), a `NOT IN` / `NOT EXISTS` shape the
-morsel chain does not take (Q16, Q22), a HAVING over a scalar subquery
-(Q11), nested `IN` subqueries (Q20), Q18's two `lineitem` aggregates as
-in-memory build sides, and Q9, which fits in 10.6 GB on one worker but not
-under the cap with sixteen. Until those stream or spill, this engine's SF10
-numbers are not comparable with the other three engines' 22/22, and the
-fifteen that fit are 1.2–11× slower than Spark. The SF1 table above is the
-fair comparison for now.
+The six that do not fit each land on the volcano operator tree for a
+different reason, diagnosed from the dumped plans and the engine's
+`SQL_ENGINE_EXECMODE` output:
+
+- **Q16**: Spark plans `NOT IN (subquery)` as a left anti join on
+  `(a = b) OR isnull(a = b)`; the translator passes the OR through, so the
+  chain finds no equi key. The chain already runs null-aware ANTI steps for
+  the SQL path; the translator has to recognise the pattern
+  (`sql_engine_zig-iaf`).
+- **Q11, Q22**: a comparison against a one-row scalar-subquery aggregate
+  (Q11 as a cross join, Q22 as an inner join on `cast(c_acctbal) > avg`),
+  which has no equi key. The chain needs a keyless step for a tiny build
+  side (`sql_engine_zig-2vp`).
+- **Q20**: a SEMI join whose right side is itself a join; only INNER absorbs
+  a nested join, so the right side has to be materialised first
+  (`sql_engine_zig-1td`).
+- **Q18, Q21**: both group `lineitem` by `l_orderkey`, 15M groups, and the
+  morsel GroupTable spends well over 200 bytes per group; Q21's
+  `count(distinct)` derived tables now run on the morsel aggregate but that
+  aggregate is what runs out of memory (`sql_engine_zig-h7o`).
+
+Until those land, this engine's SF10 numbers are not comparable with the
+other three engines' 22/22, and the sixteen that fit are 1.1–11× slower than
+Spark (Q9's partition passes re-scan the driver and the other builds, which
+is where its 93 s go). The SF1 table above is the fair comparison for now.
 
 ## Resolved: aggregate crash was a DuckDB-version issue
 With the earlier **DuckDB 1.2.2** prebuilt extension, `from_substrait` **segfaulted**
