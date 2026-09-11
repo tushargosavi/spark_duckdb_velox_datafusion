@@ -262,6 +262,44 @@ slower on Q6, so the knob stays off; the narrow ids gained about 5 % on
 Q9 and nothing measurable elsewhere. Batch granularity is not where the
 remaining time goes.
 
+Engine 9e7b549 (2026-09-11, later the same day) added: the build side
+copies each row once into a planned combined relation (no serial finalize
+concatenation), a vectorised aggregate accumulate with selection vectors
+and a per-batch key cache, tagged hash slots with two-phase prefetched
+probes and no chain read for unique keys, skipped `IS NOT NULL` join-key
+filters, single-walk prefetched build inserts, and a Snappy decoder with
+hoisted checks. Run twice back to back, best of the two per query, 22/22
+matching: 29601 ms summed engine time (42350 ms on b7e340f) against Spark's
+160534 ms. The table adds the DataFusion and DuckDB columns from the
+2026-08-10 three-engine run on the same harness and data: the engine is
+ahead of DataFusion on 16 of 22 and of DuckDB on 8 of 22 (Q5, Q8, Q14, Q15, Q16, Q18, Q20, Q21); summed,
+DataFusion is 31717 ms and DuckDB 27397 ms.
+
+| Query | Spark ms | Zig ms (b7e340f) | Zig ms (9e7b549) | change | DataFusion ms | DuckDB ms |
+|---|---|---|---|---|---|---|
+| Q1 | 15618 | 2521 | 1419 | -44 % | 2196 | 1011 |
+| Q2 | 3714 | 598 | 408 | -32 % | 473 | 326 |
+| Q3 | 6580 | 1514 | 970 | -36 % | 985 | 798 |
+| Q4 | 6161 | 2073 | 1176 | -43 % | 320 | 902 |
+| Q5 | 9146 | 1872 | 994 | -47 % | 1673 | 1033 |
+| Q6 | 1177 | 470 | 397 | -16 % | 436 | 337 |
+| Q7 | 8976 | 3028 | 1853 | -39 % | 2581 | 1481 |
+| Q8 | 4421 | 1332 | 834 | -37 % | 1911 | 1331 |
+| Q9 | 8411 | 3722 | 2096 | -44 % | 3256 | 1615 |
+| Q10 | 5041 | 2466 | 1679 | -32 % | 2841 | 1064 |
+| Q11 | 1400 | 312 | 240 | -23 % | 339 | 217 |
+| Q12 | 2877 | 1957 | 1714 | -12 % | 479 | 522 |
+| Q13 | 4961 | 1865 | 1462 | -22 % | 892 | 992 |
+| Q14 | 2043 | 584 | 418 | -28 % | 586 | 661 |
+| Q15 | 3278 | 509 | 401 | -21 % | 1112 | 1106 |
+| Q16 | 3174 | 341 | 213 | -38 % | 314 | 528 |
+| Q17 | 10534 | 3811 | 2650 | -30 % | 2797 | 2212 |
+| Q18 | 13334 | 2722 | 2055 | -25 % | 2794 | 2522 |
+| Q19 | 2144 | 1543 | 1303 | -16 % | 822 | 747 |
+| Q20 | 2078 | 551 | 428 | -22 % | 760 | 823 |
+| Q21 | 42497 | 7832 | 6394 | -18 % | 3945 | 6929 |
+| Q22 | 2969 | 727 | 497 | -32 % | 205 | 240 |
+
 Engine b7e340f (2026-09-11) added, on top of the vectorised reader:
 pre-sized join hash tables and probe lists with build arenas kept across
 partition passes; an exchange stage between the partial aggregates and
