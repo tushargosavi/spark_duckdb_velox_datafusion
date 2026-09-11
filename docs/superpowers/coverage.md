@@ -262,6 +262,50 @@ slower on Q6, so the knob stays off; the narrow ids gained about 5 % on
 Q9 and nothing measurable elsewhere. Batch granularity is not where the
 remaining time goes.
 
+Engine b7e340f (2026-09-11) added, on top of the vectorised reader:
+pre-sized join hash tables and probe lists with build arenas kept across
+partition passes; an exchange stage between the partial aggregates and
+the final merge (each worker's group ids counting-sorted by merge
+partition, so a merge task visits exactly its groups and sizes its table
+up front); and an integer single-key fast path in the aggregate table
+(in-place hash and i64 compare, batch hashing with slot prefetch). Two
+allocator experiments from the same days, a retained large-block cache
+and sealed hash-partitioned partials, measured negative and stay off
+behind knobs (`SQL_ENGINE_BLOCK_CACHE_MB`, `SQL_ENGINE_PARTIAL_GROUP_CAP`).
+The run: 22/22, 42350 ms summed engine time (42748 ms before) against Spark's
+181073 ms, every query still ahead of Spark. The heavy aggregates moved:
+Q21 9.2 s to 7.8 s, Q18 3.2 s to 2.7 s, Q17 4.6 s to 3.8 s; the
+sub-second queries drifted up 5 to 20 % along with the host, whose Spark
+times were 17 % slower than the previous run (an earlier attempt the
+same day had Spark +17 % and Q3, Q7 and Q21 two to three times slower
+while in-process runs of the same plans showed no change; it was
+discarded as a host hiccup and the harness re-run).
+
+| Query | Spark ms | Zig exec ms (7925b61) | Zig exec ms (b7e340f) | rows | match | change |
+|---|---|---|---|---|---|---|
+| Q1 | 18465 | 2226 | 2521 | 4 | ✅ | +13 % |
+| Q2 | 4805 | 556 | 598 | 100 | ✅ | +8 % |
+| Q3 | 6096 | 1405 | 1514 | 10 | ✅ | +8 % |
+| Q4 | 7460 | 2036 | 2073 | 5 | ✅ | +2 % |
+| Q5 | 9482 | 1716 | 1872 | 5 | ✅ | +9 % |
+| Q6 | 1295 | 405 | 470 | 1 | ✅ | +16 % |
+| Q7 | 9662 | 2514 | 3028 | 4 | ✅ | +20 % |
+| Q8 | 6070 | 1193 | 1332 | 2 | ✅ | +12 % |
+| Q9 | 9490 | 3808 | 3722 | 175 | ✅ | -2 % |
+| Q10 | 5536 | 2143 | 2466 | 20 | ✅ | +15 % |
+| Q11 | 1876 | 323 | 312 | 0 | ✅ | -3 % |
+| Q12 | 3241 | 1858 | 1957 | 2 | ✅ | +5 % |
+| Q13 | 6030 | 1701 | 1865 | 46 | ✅ | +10 % |
+| Q14 | 2184 | 546 | 584 | 1 | ✅ | +7 % |
+| Q15 | 3600 | 494 | 509 | 1 | ✅ | +3 % |
+| Q16 | 3769 | 286 | 341 | 27840 | ✅ | +19 % |
+| Q17 | 12953 | 4611 | 3811 | 1 | ✅ | -17 % |
+| Q18 | 14413 | 3156 | 2722 | 100 | ✅ | -14 % |
+| Q19 | 2601 | 1374 | 1543 | 1 | ✅ | +12 % |
+| Q20 | 2697 | 547 | 551 | 1804 | ✅ | +1 % |
+| Q21 | 46843 | 9167 | 7832 | 100 | ✅ | -15 % |
+| Q22 | 2505 | 683 | 727 | 7 | ✅ | +6 % |
+
 The Parquet reader then went vectorised (engine 7925b61, 2026-09-10):
 definition levels, dictionary indices and PLAIN values decode a page at a
 time (bit-packed runs unpacked eight values at a time with the bit width
