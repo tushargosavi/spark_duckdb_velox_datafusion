@@ -262,38 +262,40 @@ slower on Q6, so the knob stays off; the narrow ids gained about 5 % on
 Q9 and nothing measurable elsewhere. Batch granularity is not where the
 remaining time goes.
 
-Engine d49ff42 (2026-09-12) added two generic changes found while chasing
+Engine a49106f (2026-09-12) added two generic changes found while chasing
 Q12 and Q22: comparisons against literals no longer broadcast the literal
 into a column (a string predicate over lineitem had cost 13 s of CPU), and
-build sizing uses a selectivity estimate of the scan predicate, so Q12 runs
-one partition pass instead of two. Best of two back-to-back runs, 22/22:
-27961 ms summed engine time (29601 ms on 9e7b549) against Spark's 162310 ms; ahead of
-DataFusion on 17 of 22 and of DuckDB on 8 of 22 (Q8, Q12, Q14, Q15, Q16, Q18, Q20, Q21).
+partition passes are sized from a selectivity estimate of the build's scan
+predicate, so Q12 runs one pass instead of two (chain order keeps using
+unfiltered row counts: the estimate had flipped Q10 and Q18 to build the
+fact table in an interim run). Best of two back-to-back runs, 22/22: 25961 ms
+summed engine time (29601 ms on 9e7b549) against Spark's 156926 ms; ahead of
+DataFusion on 17 of 22 and of DuckDB on 9 of 22 (Q5, Q7, Q8, Q14, Q15, Q16, Q18, Q20, Q21).
 
-| Query | Spark ms | Zig ms (9e7b549) | Zig ms (d49ff42) | change | DataFusion ms | DuckDB ms |
+| Query | Spark ms | Zig ms (9e7b549) | Zig ms (a49106f) | change | DataFusion ms | DuckDB ms |
 |---|---|---|---|---|---|---|
-| Q1 | 15867 | 1419 | 1445 | +2 % | 2196 | 1011 |
-| Q2 | 3981 | 408 | 397 | -3 % | 473 | 326 |
-| Q3 | 5523 | 970 | 947 | -2 % | 985 | 798 |
-| Q4 | 6300 | 1176 | 1180 | +0 % | 320 | 902 |
-| Q5 | 9201 | 994 | 1039 | +5 % | 1673 | 1033 |
-| Q6 | 1454 | 397 | 394 | -1 % | 436 | 337 |
-| Q7 | 9021 | 1853 | 1592 | -14 % | 2581 | 1481 |
-| Q8 | 4416 | 834 | 865 | +4 % | 1911 | 1331 |
-| Q9 | 7985 | 2096 | 2199 | +5 % | 3256 | 1615 |
-| Q10 | 5114 | 1679 | 1941 | +16 % | 2841 | 1064 |
-| Q11 | 1709 | 240 | 264 | +10 % | 339 | 217 |
-| Q12 | 3288 | 1714 | 506 | -70 % | 479 | 522 |
-| Q13 | 5441 | 1462 | 1507 | +3 % | 892 | 992 |
-| Q14 | 1839 | 418 | 429 | +3 % | 586 | 661 |
-| Q15 | 3177 | 401 | 383 | -4 % | 1112 | 1106 |
-| Q16 | 3064 | 213 | 204 | -4 % | 314 | 528 |
-| Q17 | 10960 | 2650 | 2366 | -11 % | 2797 | 2212 |
-| Q18 | 13530 | 2055 | 2358 | +15 % | 2794 | 2522 |
-| Q19 | 2346 | 1303 | 787 | -40 % | 822 | 747 |
-| Q20 | 2523 | 428 | 459 | +7 % | 760 | 823 |
-| Q21 | 43205 | 6394 | 6307 | -1 % | 3945 | 6929 |
-| Q22 | 2366 | 497 | 392 | -21 % | 205 | 240 |
+| Q1 | 15296 | 1419 | 1402 | -1 % | 2196 | 1011 |
+| Q2 | 3602 | 408 | 445 | +9 % | 473 | 326 |
+| Q3 | 6123 | 970 | 894 | -8 % | 985 | 798 |
+| Q4 | 6603 | 1176 | 1135 | -3 % | 320 | 902 |
+| Q5 | 8888 | 994 | 964 | -3 % | 1673 | 1033 |
+| Q6 | 1039 | 397 | 372 | -6 % | 436 | 337 |
+| Q7 | 7773 | 1853 | 1404 | -24 % | 2581 | 1481 |
+| Q8 | 4245 | 834 | 824 | -1 % | 1911 | 1331 |
+| Q9 | 8182 | 2096 | 2135 | +2 % | 3256 | 1615 |
+| Q10 | 4933 | 1679 | 1490 | -11 % | 2841 | 1064 |
+| Q11 | 1778 | 240 | 249 | +4 % | 339 | 217 |
+| Q12 | 2984 | 1714 | 532 | -69 % | 479 | 522 |
+| Q13 | 5625 | 1462 | 1464 | +0 % | 892 | 992 |
+| Q14 | 2279 | 418 | 421 | +1 % | 586 | 661 |
+| Q15 | 3306 | 401 | 395 | -1 % | 1112 | 1106 |
+| Q16 | 3153 | 213 | 210 | -1 % | 314 | 528 |
+| Q17 | 10692 | 2650 | 2371 | -11 % | 2797 | 2212 |
+| Q18 | 13130 | 2055 | 2016 | -2 % | 2794 | 2522 |
+| Q19 | 2250 | 1303 | 784 | -40 % | 822 | 747 |
+| Q20 | 2403 | 428 | 437 | +2 % | 760 | 823 |
+| Q21 | 40327 | 6394 | 5595 | -12 % | 3945 | 6929 |
+| Q22 | 2315 | 497 | 422 | -15 % | 205 | 240 |
 
 Engine 9e7b549 (2026-09-11, later the same day) added: the build side
 copies each row once into a planned combined relation (no serial finalize
