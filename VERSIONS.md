@@ -4,6 +4,7 @@
 |---|---|---|
 | DuckDB | **1.5.6** | C API only; `/opt/duckdb` in the build image, else `third_party/duckdb156/` |
 | substrait DuckDB extension | prebuilt community extension for 1.5.6 (`2bed96f`) | must match the DuckDB version; unsigned `LOAD '<path>'` |
+| Velox | `636ca126` (2026-12-23) | pinned in `third_party/velox.commit`; the Folly/FBThrift versions in the build image follow it |
 | Arrow C++ | system (27.0.0 in the build image) | built with Flight; see note below |
 | Arrow Java flight-core | 20.0.0; matched to a version that interops with the C++ server | + `arrow-memory-netty` at runtime |
 | Scala | 2.12.21 | substrait-spark spark35 variant is Scala 2.12 only |

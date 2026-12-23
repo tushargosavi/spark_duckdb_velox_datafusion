@@ -13,7 +13,7 @@ ARG TPCHGEN_VERSION=4.0.0
 ARG ZIG_VERSION=0.16.0
 ARG ZIG_SHA256=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
 # Keep equal to third_party/velox.commit; build/docker.sh passes it.
-ARG VELOX_COMMIT=844c77cc96c154581efcbc76339179adf76a5963
+ARG VELOX_COMMIT=636ca126517916cc45334e86f2777e4adb6e0867
 
 ENV DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC LANG=C.UTF-8
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
