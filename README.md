@@ -156,5 +156,6 @@ summed over the 22 queries the engine runs them in about half Spark's time. The
 per-query tables, what the engine fixes changed, and the remaining causes are
 in `docs/superpowers/coverage.md`.
 
-TPC-H per-engine details and SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
+Latest SF10 speed comparison: `docs/superpowers/benchmark-report.md`. TPC-H per-engine details and
+earlier SF10 timing tables: `docs/superpowers/coverage.md`. Benchmark runner:
 `TPCH_DIR=../bench/data/sf1 mvn test -Doffload.engines=velox -Dsuites=offload.bench.TpchBenchmarkIT`
