@@ -22,6 +22,9 @@
          Forwarded into the forked test JVM via argLine below (scalatest-maven-plugin forks a
          separate JVM that does not inherit Maven CLI -D properties). Empty = harness default (all). -->
     <offload.engines></offload.engines>
+    <!-- Heap of the forked test JVM, which runs native Spark local[*] as the benchmark baseline.
+         Override with -Dtest.heap=... -->
+    <test.heap>31g</test.heap>
     <!-- JDK 17 module-access flags required by Arrow (Netty/nio) and Spark. -->
     <test.addopens>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.ref=ALL-UNNAMED</test.addopens>
   </properties>
@@ -105,7 +108,7 @@
         <artifactId>scalatest-maven-plugin</artifactId>
         <version>2.2.0</version>
         <configuration>
-          <argLine>-Xmx6g ${test.addopens} -Doffload.engines=${offload.engines}</argLine>
+          <argLine>-Xmx${test.heap} ${test.addopens} -Doffload.engines=${offload.engines}</argLine>
         </configuration>
         <executions>
           <execution>

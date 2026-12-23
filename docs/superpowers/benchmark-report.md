@@ -6,55 +6,74 @@ its times should not be compared with these.
 
 ## SF10, December 2026
 
-| | Suite total | Total vs Spark | Geomean speedup | Fastest engine on |
-|---|---|---|---|---|
-| Native Spark 3.5.10 (32 GB heap) | 133.1 s | – | – | – |
-| DataFusion 56.0.0 | **12.8 s** | 10.4× | 11.5× | 20 of 22 |
-| DuckDB 1.5.6 | 19.7 s | 6.8× | 6.7× | 2 of 22 (Q1, Q10) |
-| Velox `636ca126` | 26.4 s | 5.0× | 5.1× | 0 of 22 |
+| | Suite total | Peak memory | vs Spark, 8 GB heap | vs Spark, 80 GB heap | Fastest engine on |
+|---|---|---|---|---|---|
+| **DataFusion 56.0.0** | 12.7 s | 6.0 GB | 11.8× | 10.4× | 20 of 22 |
+| DuckDB 1.5.6 | 19.7 s | 4.8 GB | 7.6× | 6.7× | 2 of 22 (Q1, Q10) |
+| Velox `636ca126` | 26.6 s | 7.2 GB | 5.6× | 5.0× | 0 of 22 |
 
-Every engine offloads all 22 queries, is faster than Spark on each one, and
-matches Spark's values. The Zig engine was not run: its source is not on this
-machine.
+Every engine offloads all 22 queries, is faster than Spark on each one at every
+heap size, and matches Spark's values. The Zig engine was not run: its source is
+not on this machine.
+
+### Spark with comparable memory
+
+The native engines have no memory cap here, yet none used more than 7.2 GB. That
+gives two fair ways to size Spark:
+
+| Spark 3.5.10 heap | Comparable in | Suite total | Peak memory of its JVM | Spills to disk |
+|---|---|---|---|---|
+| 8 GB | memory **used**: just above the largest engine | 149.4 s | 10.0 GB | yes |
+| 31 GB | harness default | 140.1 s | 24.4 GB | no |
+| 80 GB | memory **available**: in effect uncapped | 132.1 s | 37.5 GB | no |
+
+- **Memory is not what separates Spark from the engines.** Ten times the heap
+  makes Spark 12% faster; the slowest engine is still 5.0× faster than that.
+- **Q21 gains most** (31.0 s → 22.7 s), about half of the total improvement.
+- **31 GB vs 80 GB is a small difference:** Spark's passes vary by up to 6% at one
+  heap size, and the two ranges nearly touch.
+
+### Per query
 
 Times in ms, median of 3 passes. Engine times are `exec`: the Flight request,
 execution and collecting the rows. They leave out plan translation, about
 4–40 ms per query plus a one-time ~1.1 s for the first query in a JVM.
 
-| Query | Spark | DuckDB | DataFusion | Velox | DuckDB speedup | DataFusion speedup | Velox speedup |
-|---|---|---|---|---|---|---|---|
-| Q1 | 13,283 | 994 | 1,091 | 1,161 | 13.4× | 12.2× | 11.4× |
-| Q2 | 4,508 | 375 | 237 | 604 | 12.0× | 19.0× | 7.5× |
-| Q3 | 5,710 | 633 | 395 | 852 | 9.0× | 14.5× | 6.7× |
-| Q4 | 4,340 | 724 | 213 | 867 | 6.0× | 20.4× | 5.0× |
-| Q5 | 10,563 | 896 | 590 | 1,013 | 11.8× | 17.9× | 10.4× |
-| Q6 | 1,059 | 338 | 202 | 373 | 3.1× | 5.2× | 2.8× |
-| Q7 | 7,893 | 1,129 | 814 | 1,450 | 7.0× | 9.7× | 5.4× |
-| Q8 | 4,526 | 1,024 | 454 | 949 | 4.4× | 10.0× | 4.8× |
-| Q9 | 8,088 | 1,159 | 837 | 1,252 | 7.0× | 9.7× | 6.5× |
-| Q10 | 5,249 | 853 | 1,401 | 1,148 | 6.2× | 3.7× | 4.6× |
-| Q11 | 2,352 | 213 | 105 | 458 | 11.0× | 22.4× | 5.1× |
-| Q12 | 2,923 | 506 | 239 | 617 | 5.8× | 12.2× | 4.7× |
-| Q13 | 4,629 | 564 | 329 | 1,917 | 8.2× | 14.1× | 2.4× |
-| Q14 | 2,046 | 445 | 240 | 583 | 4.6× | 8.5× | 3.5× |
-| Q15 | 3,106 | 930 | 422 | 822 | 3.3× | 7.4× | 3.8× |
-| Q16 | 4,097 | 351 | 194 | 384 | 11.7× | 21.1× | 10.7× |
-| Q17 | 8,058 | 1,493 | 710 | 2,387 | 5.4× | 11.3× | 3.4× |
-| Q18 | 10,265 | 1,492 | 630 | 3,113 | 6.9× | 16.3× | 3.3× |
-| Q19 | 2,518 | 594 | 353 | 439 | 4.2× | 7.1× | 5.7× |
-| Q20 | 2,678 | 733 | 276 | 619 | 3.7× | 9.7× | 4.3× |
-| Q21 | 22,603 | 4,010 | 2,941 | 4,877 | 5.6× | 7.7× | 4.6× |
-| Q22 | 2,655 | 265 | 128 | 504 | 10.0× | 20.7× | 5.3× |
+| Query | Spark 8 GB | Spark 31 GB | Spark 80 GB | DuckDB | DataFusion | Velox |
+|---|---|---|---|---|---|---|
+| Q1 | 13,089 | 13,548 | 13,071 | 1,008 | 1,069 | 1,189 |
+| Q2 | 4,406 | 4,423 | 4,308 | 362 | 242 | 600 |
+| Q3 | 6,438 | 5,965 | 5,576 | 647 | 406 | 861 |
+| Q4 | 4,399 | 4,336 | 4,164 | 733 | 222 | 841 |
+| Q5 | 10,254 | 9,447 | 8,791 | 893 | 598 | 1,020 |
+| Q6 | 965 | 1,270 | 912 | 318 | 189 | 329 |
+| Q7 | 8,084 | 8,788 | 7,972 | 1,135 | 807 | 1,452 |
+| Q8 | 5,168 | 4,726 | 4,772 | 1,072 | 454 | 940 |
+| Q9 | 8,486 | 8,276 | 7,820 | 1,164 | 820 | 1,250 |
+| Q10 | 5,928 | 5,550 | 5,499 | 853 | 1,466 | 1,152 |
+| Q11 | 2,405 | 2,412 | 2,398 | 209 | 99 | 446 |
+| Q12 | 3,333 | 3,069 | 2,889 | 521 | 231 | 643 |
+| Q13 | 4,823 | 4,824 | 4,516 | 553 | 355 | 1,940 |
+| Q14 | 2,199 | 2,360 | 2,406 | 442 | 240 | 557 |
+| Q15 | 3,262 | 3,165 | 3,292 | 934 | 417 | 814 |
+| Q16 | 4,342 | 4,313 | 4,129 | 348 | 191 | 382 |
+| Q17 | 10,802 | 8,310 | 8,297 | 1,424 | 701 | 2,364 |
+| Q18 | 11,974 | 11,349 | 11,116 | 1,533 | 634 | 3,098 |
+| Q19 | 2,220 | 2,460 | 2,258 | 591 | 352 | 493 |
+| Q20 | 2,661 | 3,121 | 2,633 | 749 | 279 | 599 |
+| Q21 | 31,021 | 25,608 | 22,703 | 3,939 | 2,776 | 5,107 |
+| Q22 | 3,176 | 2,820 | 2,607 | 243 | 125 | 528 |
 
 - **DataFusion** loses only Q1 (narrowly) and Q10, where it is the slowest of
   the three.
-- **Velox** is furthest behind the fastest engine on Q13 (5.8×) and Q18 (4.9×).
+- **Velox** is furthest behind the fastest engine on Q13 (5.5×) and Q18 (4.9×).
   It beats DuckDB on Q8, Q15, Q19 and Q20.
 
 ### Velox update: `844c77cc` → `636ca126`
 
 The same `velox-server` source built against each pin, 3 passes each,
-interleaved. The new pin is **about 3% faster overall** (27.1 s → 26.4 s; geomean
+interleaved, in an earlier session the same day (so new-pin times differ slightly
+from the table above). The new pin is **about 3% faster overall** (27.1 s → 26.4 s; geomean
 2.4%). In 10 queries every new pass beat every old pass (Q1, Q4, Q7, Q9, Q12,
 Q13, Q16, Q17, Q18, Q22); Q11 was slower in every pass, by about 30 ms. The
 other differences are within run-to-run noise. Each pin ran in its own build
@@ -91,15 +110,19 @@ image, so the matching Folly versions are part of the comparison.
   the host was otherwise idle.
 - **Data:** SF10 Parquet from `tpchgen-cli` 4.0.0, read into the page cache
   beforehand, so these are warm-cache numbers.
-- **Runs:** `TpchBenchmarkIT`, one engine per pass, a new JVM and server each
-  time, engine order rotated between passes. Each query runs once per pass, in
-  Spark first and then in the engine. Engines used their default settings.
-- **Spark heap:** the harness gives Spark's JVM 6 GB (`-Xmx6g` in
-  `spark-translator/pom.xml`), which is too little for 32 threads: Spark took
-  151.5 s instead of 133.1 s, and one DuckDB pass ended with Spark running out of
-  memory on Q22. That pass was discarded and rerun. The Spark column therefore
-  comes from 3 separate passes with a 32 GB heap. The engine passes used the 6 GB
-  harness; repeating DuckDB with 32 GB gave the same engine total (19.6 s).
+- **Runs:** `TpchBenchmarkIT`, 9 passes: each of the 3 engines once at each of the
+  3 Spark heap sizes. So each Spark figure is a median over 3 passes at that heap,
+  and each engine figure a median over 3 passes of that engine. One engine per
+  pass, a new JVM and server each time. Each query runs once per pass, in Spark
+  first and then in the engine. Engines used their default settings.
+- **Memory:** peak resident memory (`VmHWM`) of the engine's server process and of
+  the Spark JVM, highest of the 3 passes. An engine's peak includes Parquet
+  files it memory-maps; the operating system's page cache is not counted for
+  either side.
+- **Earlier 6 GB heap:** the harness used to fix Spark's heap at 6 GB. In 13 passes
+  at that size, one failed when Spark ran out of memory on Q22, and the median
+  total was 151.5 s. The heap is now `test.heap` in `spark-translator/pom.xml`,
+  31 GB by default (at 32 GB Java switches to larger object pointers).
 - **Limits:** a single node and single-user runs. Results are small and values are
   compared at 2-decimal tolerance. Distributed Spark is out of scope.
 
@@ -107,9 +130,9 @@ image, so the matching Folly versions are part of the comparison.
 ```bash
 build/docker.sh build/build-all.sh duckdb datafusion spark velox
 build/docker.sh bench/gen_tpch.sh 10
-# For the Spark column, first raise -Xmx6g to -Xmx32g in spark-translator/pom.xml.
 build/docker.sh bash -c 'cd spark-translator && TPCH_DIR=$PWD/../bench/data/sf10 \
-  mvn -B test -Dsuites=offload.bench.TpchBenchmarkIT -Doffload.engines=velox' | grep BENCH
+  mvn -B test -Dsuites=offload.bench.TpchBenchmarkIT -Doffload.engines=velox \
+  -Dtest.heap=8g' | grep BENCH
 ```
 
 ---
