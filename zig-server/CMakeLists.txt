@@ -72,6 +72,8 @@ target_link_libraries(sqlengine INTERFACE Threads::Threads)
 # and one vendored set means one thing to update.
 set(SUBSTRAIT_PROTO_DIR "${CMAKE_SOURCE_DIR}/../velox-server/proto")
 file(GLOB_RECURSE SUBSTRAIT_PROTOS ${SUBSTRAIT_PROTO_DIR}/substrait/*.proto)
+# macOS archives leave binary "._name.proto" siblings that the glob would match.
+list(FILTER SUBSTRAIT_PROTOS EXCLUDE REGEX "/\\._[^/]*$")
 if(NOT SUBSTRAIT_PROTOS)
   message(FATAL_ERROR "no Substrait .proto files under ${SUBSTRAIT_PROTO_DIR}")
 endif()

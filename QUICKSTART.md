@@ -18,14 +18,13 @@ Four backends are supported:
 
 ## 0. One-time setup
 
-You need (see `VERSIONS.md` for why these exact pieces):
+The easiest route is the build container: `build/docker.sh build/build-all.sh`
+(see `README.md`). Otherwise you need (see `VERSIONS.md` for why these exact pieces):
 
 1. **System Arrow C++ ≥ 19 with Flight**, CMake ≥ 3.25, a C++20 compiler.
-2. **DuckDB 1.4.3 + the substrait extension**, vendored at `third_party/duckdb143/`
-   (`duckdb.h`, `libduckdb.so`, `substrait.duckdb_extension`). Build the extension
-   from source (`substrait-io/duckdb-substrait-extension`, `duckdb` submodule
-   v1.4.3: `GEN=ninja make release`) and copy those three files in. See the
-   "vendor DuckDB" section of `README.md`.
+2. **DuckDB 1.5.6 + the substrait extension** at `third_party/duckdb156/`
+   (`duckdb.h`, `libduckdb.so`, `substrait.duckdb_extension`), both downloaded
+   prebuilt. See the "vendor DuckDB" section of `README.md`.
 3. **Temurin JDK 17 + Maven** for the Spark side. The helper script defaults
    `JAVA_HOME` to `~/.sdkman/candidates/java/17.0.19-tem`; override `JAVA_HOME`
    if yours differs.
@@ -43,7 +42,7 @@ Build the servers:
 ```bash
 # DuckDB
 cd duckdb-server
-cmake -B build            # DUCKDB_DIR defaults to ../third_party/duckdb143
+cmake -B build            # DUCKDB_DIR defaults to $DUCKDB_DIR, then ../third_party/duckdb156
 cmake --build build
 
 # DataFusion

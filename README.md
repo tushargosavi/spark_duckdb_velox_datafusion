@@ -17,7 +17,8 @@ count matching Spark.
 - `zig-server/` — C++ Arrow Flight server executing Substrait via the Zig SQL
   engine (`sql_engine_zig`), reached through its C API.
 - `spark-translator/` — Scala Flight client + Spark→Substrait translator.
-- `third_party/duckdb143/` — DuckDB 1.4.3 C lib + substrait extension (gitignored; see below).
+- `build/` — Dockerfile for the build environment, plus scripts to run it.
+- `third_party/duckdb156/` — DuckDB 1.5.6 C lib + substrait extension (gitignored; see below).
 - `third_party/velox/` — Velox checkout pinned by `third_party/velox.commit`
   (gitignored; cloned by `bin/build-velox.sh`).
 - `sql_engine_zig` — sibling checkout (not vendored); `bin/zig-server.sh` builds
@@ -25,27 +26,37 @@ count matching Spark.
 
 ## Versions
 See `VERSIONS.md`. Key reality checks:
-- DuckDB pinned to **1.4.3**; the `substrait` extension is **built from source**
-  (no prebuilt exists past 1.2.2) and vendored under `third_party/duckdb143/`.
-  This upgrade fixed an aggregate `from_substrait` segfault present on 1.2.2.
-- DuckDB driven via its **C API** (modern Arrow interface on 1.4.x).
-- Arrow **C++ 24** (system) server interoperates with Arrow **Java 19** client.
+- DuckDB pinned to **1.5.6** with the matching prebuilt `substrait` community
+  extension; the two must be the same version.
+- DuckDB driven via its **C API** (modern Arrow interface, 1.4+).
+- Arrow **C++ 27** (system) server interoperates with Arrow **Java 20** client.
 - Scala/Spark build runs under **Temurin 17** (JDK 25 is the machine default).
 
-## Prerequisites
+## Build container
+`build/Dockerfile` has every tool and library needed (Ubuntu 24.04, amd64). With Docker installed:
+```bash
+build/docker.sh build/build-all.sh            # build everything
+build/docker.sh build/build-all.sh duckdb     # or selected components
+build/docker.sh                               # interactive shell
+```
+The repo is mounted at its host path and files are written as your user. Binaries
+link the container's libraries, so run them in the container too. Do not reuse
+CMake `build/` directories configured outside it. Mount a `sql_engine_zig`
+checkout by placing it alongside this repo or setting `SQL_ENGINE_ZIG_DIR`.
+
+## Prerequisites (building without the container)
 - CMake ≥ 3.25, a C++20 compiler, system Arrow 19+ with Flight
   (`find_package(Arrow)` + `find_package(ArrowFlight)`).
 - Temurin 17 + Maven for the Scala side.
 
-### One-time: vendor DuckDB 1.4.3 + the substrait extension
-Build `substrait-io/duckdb-substrait-extension` from source (its `duckdb`
-submodule pins v1.4.3): `GEN=ninja make release`. Then copy three artifacts into
-`third_party/duckdb143/`:
+### One-time: vendor DuckDB 1.5.6 + the substrait extension
+(Not needed in the build container, which has them in `/opt/duckdb`.)
 ```bash
-mkdir -p third_party/duckdb143
-cp <ext-repo>/duckdb/src/include/duckdb.h                                  third_party/duckdb143/
-cp <ext-repo>/build/release/src/libduckdb.so                              third_party/duckdb143/
-cp <ext-repo>/build/release/extension/substrait/substrait.duckdb_extension third_party/duckdb143/
+mkdir -p third_party/duckdb156 && cd third_party/duckdb156
+curl -fsSLO https://github.com/duckdb/duckdb/releases/download/v1.5.6/libduckdb-linux-amd64.zip
+unzip libduckdb-linux-amd64.zip duckdb.h libduckdb.so
+curl -fsSL https://community-extensions.duckdb.org/v1.5.6/linux_amd64/substrait.duckdb_extension.gz \
+  | gunzip > substrait.duckdb_extension
 ```
 The extension is unsigned; the server loads it with `allow_unsigned_extensions`
 (override the path via `$SUBSTRAIT_EXTENSION_PATH`).
@@ -55,7 +66,7 @@ The extension is unsigned; the server loads it with `allow_unsigned_extensions`
 ### C++ server (+ DuckDB substrait unit test)
 ```bash
 cd duckdb-server
-cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON   # DUCKDB_DIR defaults to ../third_party/duckdb143
+cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON   # DUCKDB_DIR defaults to $DUCKDB_DIR, then ../third_party/duckdb156
 cmake --build build
 ctest --test-dir build --output-on-failure          # self-contained parquet round-trip
 ./build/flight_server                               # serves grpc://0.0.0.0:33333

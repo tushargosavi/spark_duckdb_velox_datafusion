@@ -159,6 +159,25 @@ core::TypedExprPtr makeLiteral(
   }
 }
 
+// FetchRel offset/count expression: only integer literals are supported.
+int64_t FetchLiteral(const substrait::Expression& e, int64_t ifNull) {
+  int64_t v = -1;
+  switch (e.literal().literal_type_case()) {
+    case substrait::Expression::Literal::kI32:
+      v = e.literal().i32();
+      break;
+    case substrait::Expression::Literal::kI64:
+      v = e.literal().i64();
+      break;
+    case substrait::Expression::Literal::kNull:
+      return ifNull;
+    default:
+      throw std::runtime_error("fetch offset/count must be an integer literal");
+  }
+  if (v < 0) throw std::runtime_error("fetch offset/count must not be negative");
+  return v;
+}
+
 std::string stripFileScheme(const std::string& uri) {
   const std::string p = "file://";
   return uri.rfind(p, 0) == 0 ? uri.substr(p.size()) : uri;
@@ -1243,10 +1262,21 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
     case substrait::Rel::kFetch: {
       const auto& f = r.fetch();
       auto input = Gather(TranslateRel(f.input()));
-      int64_t count = f.count() < 0 ? std::numeric_limits<int64_t>::max()
-                                    : f.count();
+      // substrait-java >= 0.97 sends the *_expr forms; older plans the plain
+      // fields. An unset count means "all rows", an unset offset 0.
+      constexpr int64_t kAll = std::numeric_limits<int64_t>::max();
+      int64_t offset = f.has_offset_expr()
+          ? FetchLiteral(f.offset_expr(), /*ifNull=*/0)
+          : f.offset();
+      int64_t count = kAll;
+      if (f.has_count_expr()) {
+        count = FetchLiteral(f.count_expr(), /*ifNull=*/kAll);
+      } else if (f.count_mode_case() == substrait::FetchRel::kCount &&
+                 f.count() >= 0) {
+        count = f.count();
+      }
       core::PlanNodePtr node = std::make_shared<core::LimitNode>(
-          NextPlanNodeId(), f.offset(), count, /*isPartial=*/false, input);
+          NextPlanNodeId(), offset, count, /*isPartial=*/false, input);
       return ApplyEmit(f.common(), node);
     }
     default:

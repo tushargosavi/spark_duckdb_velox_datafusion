@@ -9,10 +9,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Arrow REQUIRED)
 find_package(ArrowFlight REQUIRED)
 
-# DuckDB 1.4.3 (built with the matching substrait extension). Defaults to the
-# vendored copy under third_party/duckdb143; override with -DDUCKDB_DIR.
+# DuckDB 1.5.6 with the matching substrait extension. Taken from -DDUCKDB_DIR,
+# else $DUCKDB_DIR (set in the build image), else third_party/duckdb156.
 if(NOT DEFINED DUCKDB_DIR)
-  set(DUCKDB_DIR "${CMAKE_SOURCE_DIR}/../third_party/duckdb143")
+  if(DEFINED ENV{DUCKDB_DIR})
+    set(DUCKDB_DIR "$ENV{DUCKDB_DIR}")
+  else()
+    set(DUCKDB_DIR "${CMAKE_SOURCE_DIR}/../third_party/duckdb156")
+  endif()
 endif()
 if(NOT EXISTS "${DUCKDB_DIR}/duckdb.h")
   message(FATAL_ERROR "duckdb.h not found in DUCKDB_DIR='${DUCKDB_DIR}'")

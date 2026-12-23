@@ -19,10 +19,14 @@ set(VELOX_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(VELOX_ENABLE_PARQUET ON CACHE BOOL "" FORCE)
 set(VELOX_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(VELOX_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
+# Unused here, and its s2geometry needs a newer Abseil than Ubuntu 24.04 has.
+set(VELOX_ENABLE_GEO OFF CACHE BOOL "" FORCE)
 add_subdirectory(${VELOX_ROOT} velox EXCLUDE_FROM_ALL)
 
 # ---- Substrait protos (system protoc, same protobuf Arrow Flight links) ----
 file(GLOB_RECURSE SUBSTRAIT_PROTOS ${CMAKE_SOURCE_DIR}/proto/substrait/*.proto)
+# macOS archives leave binary "._name.proto" siblings that the glob would match.
+list(FILTER SUBSTRAIT_PROTOS EXCLUDE REGEX "/\\._[^/]*$")
 add_library(substrait_proto STATIC ${SUBSTRAIT_PROTOS})
 protobuf_generate(
   TARGET substrait_proto

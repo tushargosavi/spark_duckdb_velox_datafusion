@@ -11,11 +11,13 @@
   <properties>
     <maven.compiler.source>17</maven.compiler.source>
     <maven.compiler.target>17</maven.compiler.target>
-    <scala.version>2.12.20</scala.version>
+    <scala.version>2.12.21</scala.version>
     <scala.binary.version>2.12</scala.binary.version>
-    <arrow.version>19.0.0</arrow.version>
-    <spark.version>3.5.4</spark.version>
-    <substrait.version>0.93.0</substrait.version>
+    <arrow.version>20.0.0</arrow.version>
+    <spark.version>3.5.10</spark.version>
+    <!-- From 0.97.0 LIMIT is emitted as FetchRel.count_expr. The DuckDB 1.5.x extension reads
+         only that form, so do not go below 0.97.0 while DuckDB is on 1.5.x. -->
+    <substrait.version>0.110.0</substrait.version>
     <!-- Offload engines under test; overridable on the CLI with -Doffload.engines=duckdb,datafusion.
          Forwarded into the forked test JVM via argLine below (scalatest-maven-plugin forks a
          separate JVM that does not inherit Maven CLI -D properties). Empty = harness default (all). -->
@@ -73,7 +75,7 @@
     <dependency>
       <groupId>org.scalatest</groupId>
       <artifactId>scalatest_${scala.binary.version}</artifactId>
-      <version>3.2.19</version>
+      <version>3.2.20</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -83,7 +85,7 @@
       <plugin>
         <groupId>net.alchim31.maven</groupId>
         <artifactId>scala-maven-plugin</artifactId>
-        <version>4.9.2</version>
+        <version>4.10.2</version>
         <executions>
           <execution>
             <goals><goal>compile</goal><goal>testCompile</goal></goals>
@@ -96,7 +98,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.5.0</version>
+        <version>3.8.0</version>
       </plugin>
       <plugin>
         <groupId>org.scalatest</groupId>

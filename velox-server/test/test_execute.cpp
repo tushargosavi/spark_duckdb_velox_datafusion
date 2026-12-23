@@ -43,6 +43,29 @@ int main() {
   assert(table->schema()->field(0)->name() == "region_name");
   assert(table->num_rows() == 3);
 
+  // LIMIT/OFFSET over the same 3 rows: count_expr/offset_expr (substrait-java
+  // >= 0.97) and the older plain count must both be honoured.
+  auto rowsWithFetch = [&](auto setup) {
+    substrait::Plan p = plan;
+    auto* root = p.mutable_relations(0)->mutable_root();
+    substrait::Rel fetchRel;
+    auto* fetch = fetchRel.mutable_fetch();
+    *fetch->mutable_input() = root->input();
+    setup(fetch);
+    *root->mutable_input() = fetchRel;
+    auto r = offload::ExecuteSubstrait(p.SerializeAsString());
+    if (!r.ok()) std::cerr << r.status().ToString() << std::endl;
+    assert(r.ok());
+    return (*r)->num_rows();
+  };
+  assert(rowsWithFetch([](auto* f) {
+           f->mutable_count_expr()->mutable_literal()->set_i64(2);
+         }) == 2);
+  assert(rowsWithFetch([](auto* f) {
+           f->mutable_offset_expr()->mutable_literal()->set_i64(1);
+         }) == 2);
+  assert(rowsWithFetch([](auto* f) { f->set_count(2); }) == 2);
+
   // Garbage bytes -> Invalid, not a crash.
   auto bad = offload::ExecuteSubstrait("not a plan");
   assert(!bad.ok());
