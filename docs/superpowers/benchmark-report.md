@@ -1,6 +1,7 @@
 # TPC-H benchmark — Spark vs. offload to DuckDB, DataFusion and Velox
 
-Latest run: **2026-12-23**, SF10, all 22 queries. The original June 2026 run
+Latest run: **2026-12-23**, SF10, all 22 queries; Velox was measured again on
+**2026-12-24** after changes to `velox-server`. The original June 2026 run
 (DuckDB only) is kept below as history; it used other versions and settings, so
 its times should not be compared with these.
 
@@ -10,7 +11,7 @@ its times should not be compared with these.
 |---|---|---|---|---|---|
 | **DataFusion 56.0.0** | 12.7 s | 6.0 GB | 11.8× | 10.4× | 20 of 22 |
 | DuckDB 1.5.6 | 19.7 s | 4.8 GB | 7.6× | 6.7× | 2 of 22 (Q1, Q10) |
-| Velox `636ca126` | 26.6 s | 7.2 GB | 5.6× | 5.0× | 0 of 22 |
+| Velox `636ca126` | 23.5 s | 7.3 GB | 6.4× | 5.6× | 0 of 22 |
 
 Every engine offloads all 22 queries, is faster than Spark on each one at every
 heap size, and matches Spark's values. The Zig engine was not run: its source is
@@ -18,7 +19,7 @@ not on this machine.
 
 ### Spark with comparable memory
 
-The native engines have no memory cap here, yet none used more than 7.2 GB. That
+The native engines have no memory cap here, yet none used more than 7.3 GB. That
 gives two fair ways to size Spark:
 
 | Spark 3.5.10 heap | Comparable in | Suite total | Peak memory of its JVM | Spills to disk |
@@ -28,7 +29,7 @@ gives two fair ways to size Spark:
 | 80 GB | memory **available**: in effect uncapped | 132.1 s | 37.5 GB | no |
 
 - **Memory is not what separates Spark from the engines.** Ten times the heap
-  makes Spark 12% faster; the slowest engine is still 5.0× faster than that.
+  makes Spark 12% faster; the slowest engine is still 5.6× faster than that.
 - **Q21 gains most** (31.0 s → 22.7 s), about half of the total improvement.
 - **31 GB vs 80 GB is a small difference:** Spark's passes vary by up to 6% at one
   heap size, and the two ranges nearly touch.
@@ -41,39 +42,81 @@ execution and collecting the rows. They leave out plan translation, about
 
 | Query | Spark 8 GB | Spark 31 GB | Spark 80 GB | DuckDB | DataFusion | Velox |
 |---|---|---|---|---|---|---|
-| Q1 | 13,089 | 13,548 | 13,071 | 1,008 | 1,069 | 1,189 |
-| Q2 | 4,406 | 4,423 | 4,308 | 362 | 242 | 600 |
-| Q3 | 6,438 | 5,965 | 5,576 | 647 | 406 | 861 |
-| Q4 | 4,399 | 4,336 | 4,164 | 733 | 222 | 841 |
-| Q5 | 10,254 | 9,447 | 8,791 | 893 | 598 | 1,020 |
-| Q6 | 965 | 1,270 | 912 | 318 | 189 | 329 |
-| Q7 | 8,084 | 8,788 | 7,972 | 1,135 | 807 | 1,452 |
-| Q8 | 5,168 | 4,726 | 4,772 | 1,072 | 454 | 940 |
-| Q9 | 8,486 | 8,276 | 7,820 | 1,164 | 820 | 1,250 |
-| Q10 | 5,928 | 5,550 | 5,499 | 853 | 1,466 | 1,152 |
-| Q11 | 2,405 | 2,412 | 2,398 | 209 | 99 | 446 |
-| Q12 | 3,333 | 3,069 | 2,889 | 521 | 231 | 643 |
-| Q13 | 4,823 | 4,824 | 4,516 | 553 | 355 | 1,940 |
-| Q14 | 2,199 | 2,360 | 2,406 | 442 | 240 | 557 |
-| Q15 | 3,262 | 3,165 | 3,292 | 934 | 417 | 814 |
-| Q16 | 4,342 | 4,313 | 4,129 | 348 | 191 | 382 |
-| Q17 | 10,802 | 8,310 | 8,297 | 1,424 | 701 | 2,364 |
-| Q18 | 11,974 | 11,349 | 11,116 | 1,533 | 634 | 3,098 |
-| Q19 | 2,220 | 2,460 | 2,258 | 591 | 352 | 493 |
-| Q20 | 2,661 | 3,121 | 2,633 | 749 | 279 | 599 |
-| Q21 | 31,021 | 25,608 | 22,703 | 3,939 | 2,776 | 5,107 |
-| Q22 | 3,176 | 2,820 | 2,607 | 243 | 125 | 528 |
+| Q1 | 13,089 | 13,548 | 13,071 | 1,008 | 1,069 | 1,335 |
+| Q2 | 4,406 | 4,423 | 4,308 | 362 | 242 | 616 |
+| Q3 | 6,438 | 5,965 | 5,576 | 647 | 406 | 854 |
+| Q4 | 4,399 | 4,336 | 4,164 | 733 | 222 | 846 |
+| Q5 | 10,254 | 9,447 | 8,791 | 893 | 598 | 1,015 |
+| Q6 | 965 | 1,270 | 912 | 318 | 189 | 366 |
+| Q7 | 8,084 | 8,788 | 7,972 | 1,135 | 807 | 1,482 |
+| Q8 | 5,168 | 4,726 | 4,772 | 1,072 | 454 | 951 |
+| Q9 | 8,486 | 8,276 | 7,820 | 1,164 | 820 | 1,282 |
+| Q10 | 5,928 | 5,550 | 5,499 | 853 | 1,466 | 1,170 |
+| Q11 | 2,405 | 2,412 | 2,398 | 209 | 99 | 444 |
+| Q12 | 3,333 | 3,069 | 2,889 | 521 | 231 | 677 |
+| Q13 | 4,823 | 4,824 | 4,516 | 553 | 355 | 879 |
+| Q14 | 2,199 | 2,360 | 2,406 | 442 | 240 | 562 |
+| Q15 | 3,262 | 3,165 | 3,292 | 934 | 417 | 804 |
+| Q16 | 4,342 | 4,313 | 4,129 | 348 | 191 | 299 |
+| Q17 | 10,802 | 8,310 | 8,297 | 1,424 | 701 | 2,106 |
+| Q18 | 11,974 | 11,349 | 11,116 | 1,533 | 634 | 2,056 |
+| Q19 | 2,220 | 2,460 | 2,258 | 591 | 352 | 442 |
+| Q20 | 2,661 | 3,121 | 2,633 | 749 | 279 | 613 |
+| Q21 | 31,021 | 25,608 | 22,703 | 3,939 | 2,776 | 4,200 |
+| Q22 | 3,176 | 2,820 | 2,607 | 243 | 125 | 505 |
 
 - **DataFusion** loses only Q1 (narrowly) and Q10, where it is the slowest of
   the three.
-- **Velox** is furthest behind the fastest engine on Q13 (5.5×) and Q18 (4.9×).
-  It beats DuckDB on Q8, Q15, Q19 and Q20.
+- **Velox** is furthest behind the fastest engine on Q11 (4.5×) and Q22 (4.0×).
+  It beats DuckDB on Q8, Q15, Q16, Q19 and Q20.
+
+### Velox server changes, 2026-12-24
+
+The server before (`6d8e31e`) and after (`ed0b24c`) two changes, same Velox pin,
+3 passes each, alternating. The suite is **13% faster** (26.9 s → 23.5 s; geomean
+9%). The old server's 26.9 s is close to the 26.6 s measured the day before, so
+the Velox column above can be read next to the other engines.
+
+- **Rows are collected per partition before a local exchange.** Velox does this
+  only from 33 partitions by default, and this machine runs 32 drivers. This
+  setting is not a Velox default; the other engines run with theirs.
+- **Decimal averages and divisions keep the precision the plan declares**
+  (25.522006 instead of 25.52), which costs some time.
+
+In 10 queries every new pass beat every old pass (Q3, Q5, Q6, Q10, Q13, Q16, Q17,
+Q18, Q21, Q22). **Q1 is slower in every pass**, by 13%. It computes three decimal
+averages, so the precision fix is the likely cause; that was not tested
+separately. Other differences are within run-to-run noise.
+
+| Query | Before (ms) | After (ms) | Change |
+|---|---|---|---|
+| Q1 | 1,178 | 1,335 | +13% |
+| Q2 | 617 | 616 | 0% |
+| Q3 | 888 | 854 | -4% |
+| Q4 | 873 | 846 | -3% |
+| Q5 | 1,049 | 1,015 | -3% |
+| Q6 | 379 | 366 | -3% |
+| Q7 | 1,500 | 1,482 | -1% |
+| Q8 | 957 | 951 | -1% |
+| Q9 | 1,288 | 1,282 | 0% |
+| Q10 | 1,206 | 1,170 | -3% |
+| Q11 | 453 | 444 | -2% |
+| Q12 | 648 | 677 | +4% |
+| Q13 | 2,002 | 879 | -56% |
+| Q14 | 573 | 562 | -2% |
+| Q15 | 819 | 804 | -2% |
+| Q16 | 399 | 299 | -25% |
+| Q17 | 2,410 | 2,106 | -13% |
+| Q18 | 3,121 | 2,056 | -34% |
+| Q19 | 462 | 442 | -4% |
+| Q20 | 608 | 613 | +1% |
+| Q21 | 4,974 | 4,200 | -16% |
+| Q22 | 535 | 505 | -6% |
 
 ### Velox update: `844c77cc` → `636ca126`
 
 The same `velox-server` source built against each pin, 3 passes each,
-interleaved, in an earlier session the same day (so new-pin times differ slightly
-from the table above). The new pin is **about 3% faster overall** (27.1 s → 26.4 s; geomean
+interleaved, on 2026-12-23, before the server changes above. The new pin is **about 3% faster overall** (27.1 s → 26.4 s; geomean
 2.4%). In 10 queries every new pass beat every old pass (Q1, Q4, Q7, Q9, Q12,
 Q13, Q16, Q17, Q18, Q22); Q11 was slower in every pass, by about 30 ms. The
 other differences are within run-to-run noise. Each pin ran in its own build
@@ -114,7 +157,10 @@ image, so the matching Folly versions are part of the comparison.
   3 Spark heap sizes. So each Spark figure is a median over 3 passes at that heap,
   and each engine figure a median over 3 passes of that engine. One engine per
   pass, a new JVM and server each time. Each query runs once per pass, in Spark
-  first and then in the engine. Engines used their default settings.
+  first and then in the engine. DuckDB and DataFusion used their default
+  settings; Velox changes one, as described above. The Velox figures come from
+  the 2026-12-24 passes, run the same way; the Spark, DuckDB and DataFusion
+  figures are from 2026-12-23.
 - **Memory:** peak resident memory (`VmHWM`) of the engine's server process and of
   the Spark JVM, highest of the 3 passes. An engine's peak includes Parquet
   files it memory-maps; the operating system's page cache is not counted for
