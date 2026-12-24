@@ -14,6 +14,9 @@ import scala.collection.JavaConverters._
  *   -Doffload.dir=<parquet dir>   tables to register (default bench/data/sf1)
  *   -Doffload.queries=<dir>       qNN.sql files (default bench/tpch)
  *   -Doffload.out=<dir>           output dir (default bench/tpch/plans)
+ *   -Doffload.stage=physical      also put the build side Spark's physical plan
+ *                                 chose on the right of every join, and write
+ *                                 `<out>/qNN.physical.txt` (default logical)
  */
 object DumpPlans {
 
@@ -21,9 +24,12 @@ object DumpPlans {
     val dataDir = Paths.get(System.getProperty("offload.dir", "bench/data/sf1")).toAbsolutePath
     val queryDir = Paths.get(System.getProperty("offload.queries", "bench/tpch")).toAbsolutePath
     val outDir = Paths.get(System.getProperty("offload.out", "bench/tpch/plans")).toAbsolutePath
+    val physical = System.getProperty("offload.stage", "logical") == "physical"
     Files.createDirectories(outDir)
 
-    val spark = SparkSession.builder().master("local[*]").appName("dump-plans").getOrCreate()
+    val spark = SparkSession.builder().master("local[*]").appName("dump-plans")
+      // The planner's own choices, not the ones AQE revises while running.
+      .config("spark.sql.adaptive.enabled", "false").getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     val printer = JsonFormat.printer()
     try {
@@ -36,7 +42,13 @@ object DumpPlans {
         val name = f.getFileName.toString.stripSuffix(".sql")
         val sql = new String(Files.readAllBytes(f)).trim.stripSuffix(";").trim
         try {
-          val proto = SubstraitTranslator.toProto(spark.sql(sql))
+          val df = spark.sql(sql)
+          val proto =
+            if (physical) SubstraitTranslator.toProto(BuildSides.onRight(df.queryExecution))
+            else SubstraitTranslator.toProto(df)
+          if (physical)
+            Files.write(outDir.resolve(s"$name.physical.txt"),
+              df.queryExecution.executedPlan.treeString.getBytes("UTF-8"))
           val json = printer.print(proto)
           val out = outDir.resolve(s"$name.substrait.json")
           Files.write(out, json.getBytes("UTF-8"))

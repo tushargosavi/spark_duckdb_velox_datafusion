@@ -54,6 +54,10 @@ add_executable(velox_server src/main.cpp src/plan_service.cpp)
 target_link_libraries(velox_server PRIVATE
   execute_substrait ArrowFlight::arrow_flight_shared Arrow::arrow_shared)
 
+# ---- plan replay benchmark (driven by bench/plan_bench.py) ----
+add_executable(velox_plan_tool src/plan_tool.cpp)
+target_link_libraries(velox_plan_tool PRIVATE execute_substrait)
+
 # ---- tests ----
 enable_testing()
 

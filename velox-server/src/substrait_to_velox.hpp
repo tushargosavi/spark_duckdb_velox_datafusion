@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +34,19 @@ struct TranslateResult {
   std::vector<ScanSplits> scans;
 };
 
+// Plan-replay behaviour, all off by default: the Flight server keeps its own
+// choices. `velox_plan_tool` turns both on to run another optimizer's plan.
+struct TranslateOptions {
+  // Build every hash join on its right input, as the plan says, instead of
+  // choosing a side from file sizes.
+  bool keepJoinSides = false;
+  // Use the operators Velox has for a shape: filters evaluated inside the scan,
+  // TopN for sort + limit, merge of per-driver sorts, IN over a constant list.
+  bool nativeOperators = false;
+  // Velox query settings that differ from its defaults.
+  std::unordered_map<std::string, std::string> queryConfig;
+};
+
 // Scoped Substrait->Velox translator for the plans the io.substrait spark35
 // producer emits (spec 0.87, URN extensions). Unsupported constructs throw
 // std::runtime_error naming the construct.
@@ -41,7 +55,8 @@ class SubstraitToVelox {
   // `parallel` emits exchange-aware shapes (partial/final aggregation, gathers
   // before sort/limit/distinct-agg) so plans run correctly with multiple
   // drivers. `false` reproduces the serial single-driver shapes.
-  explicit SubstraitToVelox(bool parallel = true) : parallel_(parallel) {}
+  explicit SubstraitToVelox(bool parallel = true, TranslateOptions options = {})
+      : parallel_(parallel), options_(options) {}
 
   TranslateResult Translate(const substrait::Plan& plan);
 
@@ -78,7 +93,14 @@ class SubstraitToVelox {
   std::string VeloxFunctionName(uint32_t anchor);
 
   facebook::velox::core::PlanNodePtr TranslateRel(const substrait::Rel& r);
-  facebook::velox::core::PlanNodePtr TranslateRead(const substrait::ReadRel& r);
+  // `condition`, if set, is a predicate over the read's output to evaluate
+  // inside the scan.
+  facebook::velox::core::PlanNodePtr TranslateRead(
+      const substrait::ReadRel& r,
+      const substrait::Expression* condition = nullptr);
+  // Sort, or sort + limit when `limit` is set.
+  facebook::velox::core::PlanNodePtr TranslateSort(
+      const substrait::SortRel& s, std::optional<int64_t> limit);
   facebook::velox::core::PlanNodePtr TranslateAggregate(
       const substrait::AggregateRel& agg);
   facebook::velox::core::PlanNodePtr TranslateJoin(const substrait::JoinRel& j);
@@ -118,6 +140,7 @@ class SubstraitToVelox {
   int nameCounter_ = 0;
   int planNodeCounter_ = 0;
   bool parallel_ = true;
+  TranslateOptions options_;
 };
 
 }  // namespace offload
