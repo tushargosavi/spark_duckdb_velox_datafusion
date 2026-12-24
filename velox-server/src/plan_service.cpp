@@ -29,7 +29,12 @@ arrow::Status PlanService::DoGet(
     const flight::ServerCallContext&, const flight::Ticket& request,
     std::unique_ptr<flight::FlightDataStream>* stream) {
   // request.ticket holds the raw Substrait protobuf bytes.
-  ARROW_ASSIGN_OR_RAISE(auto table, ExecuteSubstrait(request.ticket));
+  TranslateOptions options;
+  // Collect rows per partition before a local exchange passes them on. Velox
+  // does so only from 33 partitions by default; below that it splits every
+  // batch across the drivers and later operators get a few rows at a time.
+  options.queryConfig["min_local_exchange_partition_count_to_use_partition_buffer"] = "2";
+  ARROW_ASSIGN_OR_RAISE(auto table, ExecuteSubstrait(request.ticket, options));
   auto owning = std::make_shared<OwningReader>(table);
   *stream = std::make_unique<flight::RecordBatchStream>(owning);
   return arrow::Status::OK();

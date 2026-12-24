@@ -39,6 +39,7 @@ executed plan, operator times and result rows, and `report.md` compares them.
 `min_local_exchange_partition_count_to_use_partition_buffer`, from 33 to 2:
 below that many threads Velox splits every batch across the partitions without
 collecting rows first, so later operators get batches of a few rows.
+`velox_server` uses the tuned value.
 
 Each engine still chooses how to run an operator: parallelism, exchanges,
 partial aggregation, runtime join filters, and which filters the scan evaluates.
