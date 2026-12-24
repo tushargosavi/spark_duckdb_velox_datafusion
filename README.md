@@ -12,6 +12,8 @@ count matching Spark.
 ## Layout
 - `duckdb-server/` — C++ Arrow Flight server embedding DuckDB (C API).
 - `datafusion-server/` — Rust Arrow Flight server executing Substrait via DataFusion.
+- `bin/plan-bench.sh` — run one optimizer's plans on Velox, DuckDB and DataFusion
+  to compare operators; see `docs/superpowers/plan-replay.md`.
 - `velox-server/` — C++ Arrow Flight server executing Substrait via Velox
   (custom Substrait→Velox translator; see below).
 - `zig-server/` — C++ Arrow Flight server executing Substrait via the Zig SQL

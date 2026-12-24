@@ -7,7 +7,12 @@ edition = "2021"
 name = "datafusion-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "datafusion-plan-tool"
+path = "src/plan_tool.rs"
+
 [dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 prost = "0.14"
 futures = "0.3"

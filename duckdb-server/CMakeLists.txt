@@ -41,6 +41,10 @@ add_executable(flight_server src/main.cpp src/plan_service.cpp)
 target_include_directories(flight_server PRIVATE src)
 target_link_libraries(flight_server PRIVATE ArrowFlight::arrow_flight_shared execute_substrait)
 
+# Plan export and replay benchmark, driven by bench/plan_bench.py.
+add_executable(duckdb_plan_tool src/plan_tool.cpp)
+target_link_libraries(duckdb_plan_tool PRIVATE execute_substrait)
+
 enable_testing()
 add_executable(test_execute_substrait test/test_execute_substrait.cpp)
 target_link_libraries(test_execute_substrait PRIVATE execute_substrait Arrow::arrow_shared duckdb)

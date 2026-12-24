@@ -46,6 +46,9 @@ void SubstraitToVelox::LoadFunctions(const substrait::Plan& plan) {
       {"substring", "substr"},
       {"contains", "__contains"},   // lowered to gt(strpos(x, s), 0)
       {"extract", "__extract"},     // enum component; YEAR -> year(x)
+      {"date_part", "__extract"},   // DataFusion: component is a string literal
+      {"substr", "substr"},
+      {"is_not_distinct_from", "__not_distinct"},  // not(distinct_from(a, b))
   };
   for (const auto& ext : plan.extensions()) {
     if (!ext.has_extension_function()) continue;
@@ -127,6 +130,9 @@ core::TypedExprPtr makeLiteral(
     case substrait::Expression::Literal::kFixedChar:
       return std::make_shared<core::ConstantTypedExpr>(
           VARCHAR(), variant(lit.fixed_char()));
+    case substrait::Expression::Literal::kVarChar:
+      return std::make_shared<core::ConstantTypedExpr>(
+          VARCHAR(), variant(lit.var_char().value()));
     case substrait::Expression::Literal::kDate:
       return std::make_shared<core::ConstantTypedExpr>(
           DATE(), variant(lit.date()));
@@ -229,6 +235,11 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
       std::vector<core::TypedExprPtr> args;
       std::vector<std::string> enumArgs;
       for (const auto& a : sf.arguments()) {
+        if (name == "__extract" && enumArgs.empty() &&
+            a.value().literal().has_string()) {
+          enumArgs.push_back(a.value().literal().string());
+          continue;
+        }
         if (a.has_enum_()) {
           enumArgs.push_back(a.enum_());
           continue;
@@ -254,6 +265,9 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
         if (enumArgs.size() != 1 || args.size() != 1) {
           throw std::runtime_error("extract: expected one enum + one value arg");
         }
+        std::transform(
+            enumArgs[0].begin(), enumArgs[0].end(), enumArgs[0].begin(),
+            [](unsigned char c) { return std::toupper(c); });
         if (enumArgs[0] != "YEAR") {
           throw std::runtime_error(
               "extract component not supported: " + enumArgs[0]);
@@ -263,8 +277,17 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
         if (!yearType) {
           throw std::runtime_error("velox has no year() for this input type");
         }
-        return std::make_shared<core::CallTypedExpr>(
+        auto year = std::make_shared<core::CallTypedExpr>(
             yearType, std::vector<core::TypedExprPtr>{args.at(0)}, "year");
+        return sf.has_output_type()
+            ? castTo(year, TranslateType(sf.output_type()))
+            : core::TypedExprPtr(year);
+      }
+      if (name == "__not_distinct") {
+        auto distinct = std::make_shared<core::CallTypedExpr>(
+            BOOLEAN(), std::move(args), "distinct_from");
+        return std::make_shared<core::CallTypedExpr>(
+            BOOLEAN(), std::vector<core::TypedExprPtr>{distinct}, "not");
       }
       if (name == "__is_not_null") {
         auto isNull = std::make_shared<core::CallTypedExpr>(
@@ -283,6 +306,21 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
         auto common = commonDecimalType(args[0]->type(), args[1]->type());
         args[0] = castTo(args[0], common);
         args[1] = castTo(args[1], common);
+      }
+      // Velox divides decimals in the larger scale of the inputs: 0.0344, not
+      // 0.034436. Widen the dividend when the plan declares a finer result.
+      if (name == "divide" && args.size() == 2 && sf.has_output_type() &&
+          args[0]->type()->isDecimal() && args[1]->type()->isDecimal()) {
+        const auto want = TranslateType(sf.output_type());
+        if (want->isDecimal()) {
+          const int wantScale = getDecimalPrecisionScale(*want).second;
+          auto [p0, s0] = getDecimalPrecisionScale(*args[0]->type());
+          const int s1 = getDecimalPrecisionScale(*args[1]->type()).second;
+          if (wantScale > std::max<int>(s0, s1)) {
+            args[0] = castTo(
+                args[0], DECIMAL(std::min(38, p0 + wantScale - s0), wantScale));
+          }
+        }
       }
       // Velox validates a call's declared type against its own inference
       // (e.g. decimal multiply: Spark says DECIMAL(30,4), Velox DECIMAL(31,4)),
@@ -309,6 +347,24 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
       auto value = TranslateExpr(sol.value(), input);
       if (sol.options_size() == 0) {
         throw std::runtime_error("IN-list with no options");
+      }
+      if (options_.nativeOperators) {
+        std::vector<Variant> values;
+        for (const auto& opt : sol.options()) {
+          auto c = std::dynamic_pointer_cast<const core::ConstantTypedExpr>(
+              TranslateExpr(opt, input));
+          if (!c || c->hasValueVector() || c->value().isNull() ||
+              !c->type()->equivalent(*value->type())) {
+            break;
+          }
+          values.push_back(c->value());
+        }
+        if (values.size() == static_cast<size_t>(sol.options_size())) {
+          auto list = std::make_shared<core::ConstantTypedExpr>(
+              ARRAY(value->type()), Variant::array(std::move(values)));
+          return std::make_shared<core::CallTypedExpr>(
+              BOOLEAN(), std::vector<core::TypedExprPtr>{value, list}, "in");
+        }
       }
       core::TypedExprPtr result = nullptr;
       for (const auto& opt : sol.options()) {
@@ -361,7 +417,8 @@ core::TypedExprPtr SubstraitToVelox::TranslateExpr(
   }
 }
 
-core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
+core::PlanNodePtr SubstraitToVelox::TranslateRead(
+    const substrait::ReadRel& r, const substrait::Expression* condition) {
   const auto& schema = r.base_schema();
   std::vector<std::string> names(schema.names().begin(), schema.names().end());
   std::vector<TypePtr> types;
@@ -376,8 +433,37 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
   if (!r.has_local_files()) {
     throw std::runtime_error("only LocalFiles reads are supported");
   }
+  // Columns the read returns. The read's own filter refers to the full base
+  // schema and may use columns that are not among them.
+  auto outputType = rowType;
   if (r.has_projection()) {
-    throw std::runtime_error("ReadRel projection masks not supported yet");
+    std::vector<std::string> outNames;
+    std::vector<TypePtr> outTypes;
+    for (const auto& item : r.projection().select().struct_items()) {
+      if (item.has_child()) {
+        throw std::runtime_error("nested ReadRel projections not supported");
+      }
+      if (item.field() < 0 ||
+          item.field() >= static_cast<int>(rowType->size())) {
+        throw std::runtime_error("ReadRel projection index out of range");
+      }
+      outNames.push_back(rowType->nameOf(item.field()));
+      outTypes.push_back(rowType->childAt(item.field()));
+    }
+    outputType = ROW(std::move(outNames), std::move(outTypes));
+  }
+  // Filter evaluated by the scan itself. Velox turns the conjuncts it can into
+  // column filters that skip row groups and rows.
+  core::TypedExprPtr scanFilter;
+  if (r.has_filter() && (options_.nativeOperators || r.has_projection())) {
+    scanFilter = TranslateExpr(r.filter(), rowType);
+  }
+  if (condition) {
+    auto c = TranslateExpr(*condition, outputType);
+    scanFilter = scanFilter
+        ? std::make_shared<core::CallTypedExpr>(
+              BOOLEAN(), std::vector<core::TypedExprPtr>{scanFilter, c}, "and")
+        : c;
   }
   std::vector<std::string> paths;
   for (const auto& item : r.local_files().items()) {
@@ -411,7 +497,8 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
     filesetKey += p;
     filesetKey += '\n';
   }
-  if (auto it = sharedScans_.find(filesetKey); it != sharedScans_.end()) {
+  if (auto it = sharedScans_.find(filesetKey);
+      it != sharedScans_.end() && outputType == rowType && !scanFilter) {
     // This file set was materialized once; feed consumers from memory.
     core::PlanNodePtr node = BuildSharedSubstitute(it->second, rowType);
     if (r.has_filter()) {
@@ -425,15 +512,15 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
   auto scanId = NextPlanNodeId();
   auto tableHandle = std::make_shared<HiveTableHandle>(
       kHiveConnectorId, "substrait_scan_" + scanId, common::SubfieldFilters{},
-      /*remainingFilter=*/nullptr, rowType);
+      /*remainingFilter=*/scanFilter, rowType);
   connector::ColumnHandleMap assignments;
-  for (uint32_t i = 0; i < rowType->size(); ++i) {
-    assignments[rowType->nameOf(i)] = std::make_shared<HiveColumnHandle>(
-        rowType->nameOf(i), HiveColumnHandle::ColumnType::kRegular,
-        rowType->childAt(i), rowType->childAt(i));
+  for (uint32_t i = 0; i < outputType->size(); ++i) {
+    assignments[outputType->nameOf(i)] = std::make_shared<HiveColumnHandle>(
+        outputType->nameOf(i), HiveColumnHandle::ColumnType::kRegular,
+        outputType->childAt(i), outputType->childAt(i));
   }
   auto scan = std::make_shared<core::TableScanNode>(
-      scanId, rowType, tableHandle, assignments);
+      scanId, outputType, tableHandle, assignments);
 
   ScanSplits ss;
   ss.scanNodeId = scanId;
@@ -446,7 +533,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateRead(const substrait::ReadRel& r) {
 
   core::PlanNodePtr node = scan;
   // Semantic ReadRel filter (rare from Spark, but must apply if present).
-  if (r.has_filter()) {
+  if (r.has_filter() && !scanFilter) {
     node = std::make_shared<core::FilterNode>(
         NextPlanNodeId(), TranslateExpr(r.filter(), node->outputType()), node);
   }
@@ -758,6 +845,16 @@ core::PlanNodePtr SubstraitToVelox::TranslateAggregate(
     }
     for (const auto& a : fn.arguments()) {
       auto e = TranslateExpr(a.value(), inType);
+      if (info.veloxName == "avg" && e->type()->isDecimal()) {
+        // Velox averages a decimal in the scale of its input: 25.52, not
+        // 25.522006. Widen the input when the plan declares a finer result.
+        const auto& want = info.substraitOutType;
+        if (!want->isDecimal() ||
+            getDecimalPrecisionScale(*want).second >
+                getDecimalPrecisionScale(*e->type()).second) {
+          e = castTo(e, want);
+        }
+      }
       info.rawInputTypes.push_back(e->type());
       info.argCols.push_back(static_cast<int>(preExprs.size()));
       preExprs.push_back(e);
@@ -1072,6 +1169,10 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
       j.has_expression() && matchNullAwareAnti(j.expression())) {
     nullAware = true;
   }
+  // Pairs compared with IS NOT DISTINCT FROM. Velox's flag for that covers all
+  // keys of a join, so they only become keys when there is no plain equality.
+  std::vector<std::pair<core::FieldAccessTypedExprPtr,
+                        core::FieldAccessTypedExprPtr>> nullSafeKeys;
   std::function<void(const substrait::Expression&)> splitConjuncts =
       [&](const substrait::Expression& e) {
         if (e.has_scalar_function()) {
@@ -1083,7 +1184,8 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
             }
             return;
           }
-          if (name == "eq" && sf.arguments_size() == 2 &&
+          if ((name == "eq" || name == "__not_distinct") &&
+              sf.arguments_size() == 2 &&
               sf.arguments(0).value().has_selection() &&
               sf.arguments(1).value().has_selection()) {
             int f0 = sf.arguments(0).value().selection()
@@ -1094,10 +1196,16 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
             if ((f0 < nLeft) != (f1 < nLeft)) {  // one field from each side
               int lf = f0 < nLeft ? f0 : f1;
               int rf = (f0 < nLeft ? f1 : f0) - nLeft;
-              leftKeys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
-                  lType->childAt(lf), lType->nameOf(lf)));
-              rightKeys.push_back(std::make_shared<core::FieldAccessTypedExpr>(
-                  rType->childAt(rf), rType->nameOf(rf)));
+              auto lk = std::make_shared<core::FieldAccessTypedExpr>(
+                  lType->childAt(lf), lType->nameOf(lf));
+              auto rk = std::make_shared<core::FieldAccessTypedExpr>(
+                  rType->childAt(rf), rType->nameOf(rf));
+              if (name == "eq") {
+                leftKeys.push_back(lk);
+                rightKeys.push_back(rk);
+              } else {
+                nullSafeKeys.emplace_back(lk, rk);
+              }
               return;
             }
           }
@@ -1106,6 +1214,18 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
       };
   if (j.has_expression() && !nullAware) {
     splitConjuncts(j.expression());
+  }
+  const bool nullAsValue = leftKeys.empty() && !nullSafeKeys.empty();
+  for (const auto& [lk, rk] : nullSafeKeys) {
+    if (nullAsValue) {
+      leftKeys.push_back(lk);
+      rightKeys.push_back(rk);
+    } else {
+      auto distinct = std::make_shared<core::CallTypedExpr>(
+          BOOLEAN(), std::vector<core::TypedExprPtr>{lk, rk}, "distinct_from");
+      residual.push_back(std::make_shared<core::CallTypedExpr>(
+          BOOLEAN(), std::vector<core::TypedExprPtr>{distinct}, "not"));
+    }
   }
   if (j.has_post_join_filter()) {
     residual.push_back(TranslateExpr(j.post_join_filter(), combined));
@@ -1131,8 +1251,17 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
     return ApplyEmit(j.common(), node);
   }
 
+  auto withFlag = [this](const RowTypePtr& t) {
+    auto names = t->names();
+    auto types = t->children();
+    names.push_back(FreshName());
+    types.push_back(BOOLEAN());
+    return ROW(std::move(names), std::move(types));
+  };
   core::JoinType joinType;
   bool leftOnlyOutput = false;
+  bool rightAnti = false;
+  RowTypePtr semiType;  // output when it is not left ++ right
   switch (j.type()) {
     case substrait::JoinRel::JOIN_TYPE_INNER:
       joinType = core::JoinType::kInner;
@@ -1154,11 +1283,28 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
       joinType = core::JoinType::kAnti;  // nullAware=false: NOT-EXISTS shape
       leftOnlyOutput = true;
       break;
+    case substrait::JoinRel::JOIN_TYPE_RIGHT_SEMI:
+      joinType = core::JoinType::kRightSemiFilter;
+      semiType = rType;
+      break;
+    case substrait::JoinRel::JOIN_TYPE_RIGHT_ANTI:
+      // Velox has no right anti join: flag the build rows that matched, then
+      // keep the others.
+      joinType = core::JoinType::kRightSemiProject;
+      semiType = withFlag(rType);
+      rightAnti = true;
+      break;
+    case substrait::JoinRel::JOIN_TYPE_LEFT_MARK:
+      // The mark is NULL when a NULL key leaves the answer open, as for IN.
+      joinType = core::JoinType::kLeftSemiProject;
+      semiType = withFlag(lType);
+      nullAware = !nullAsValue && leftKeys.size() == 1 && !filter;
+      break;
     default:
       throw std::runtime_error(
           "unsupported join type: " + std::to_string(j.type()));
   }
-  auto outputType = leftOnlyOutput ? lType : combined;
+  auto outputType = semiType ? semiType : leftOnlyOutput ? lType : combined;
 
   // Velox builds the hash table on the RIGHT input. Spark's plans routinely
   // put the big table there (profile evidence: q21 built a 37.9M-row table,
@@ -1166,7 +1312,7 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
   // the left subtree scans fewer bytes, so the smaller side builds. Output
   // type keeps the original left++right order — Velox resolves output columns
   // by name from either side, so emit indices stay valid.
-  if (parallel_ && !nullAware && !leftOnlyOutput &&
+  if (!options_.keepJoinSides && parallel_ && !nullAware && !leftOnlyOutput &&
       (joinType == core::JoinType::kInner ||
        joinType == core::JoinType::kLeft ||
        joinType == core::JoinType::kRight)) {
@@ -1183,10 +1329,80 @@ core::PlanNodePtr SubstraitToVelox::TranslateJoin(const substrait::JoinRel& j) {
     }
   }
 
-  auto node = std::make_shared<core::HashJoinNode>(
+  core::PlanNodePtr node = std::make_shared<core::HashJoinNode>(
       NextPlanNodeId(), joinType, nullAware, leftKeys, rightKeys,
-      filter, left, right, outputType);
+      filter, left, right, outputType, /*useHashTableCache=*/false,
+      nullAsValue);
+  if (rightAnti) {
+    auto matched = std::make_shared<core::FieldAccessTypedExpr>(
+        BOOLEAN(), outputType->nameOf(rType->size()));
+    node = std::make_shared<core::FilterNode>(
+        NextPlanNodeId(),
+        std::make_shared<core::CallTypedExpr>(
+            BOOLEAN(), std::vector<core::TypedExprPtr>{matched}, "not"),
+        node);
+    std::vector<std::string> names;
+    std::vector<core::TypedExprPtr> exprs;
+    for (uint32_t i = 0; i < rType->size(); ++i) {
+      names.push_back(FreshName());
+      exprs.push_back(std::make_shared<core::FieldAccessTypedExpr>(
+          rType->childAt(i), rType->nameOf(i)));
+    }
+    node = std::make_shared<core::ProjectNode>(
+        NextPlanNodeId(), std::move(names), std::move(exprs), node);
+  }
   return ApplyEmit(j.common(), node);
+}
+
+core::PlanNodePtr SubstraitToVelox::TranslateSort(
+    const substrait::SortRel& s, std::optional<int64_t> limit) {
+  auto input = TranslateRel(s.input());
+  auto inType = input->outputType();
+  std::vector<core::FieldAccessTypedExprPtr> keys;
+  std::vector<core::SortOrder> orders;
+  for (const auto& sf : s.sorts()) {
+    auto e = TranslateExpr(sf.expr(), inType);
+    auto fa = std::dynamic_pointer_cast<const core::FieldAccessTypedExpr>(e);
+    if (!fa) {
+      throw std::runtime_error("sort key must be a field reference");
+    }
+    keys.push_back(fa);
+    switch (sf.direction()) {
+      case substrait::SortField::SORT_DIRECTION_ASC_NULLS_FIRST:
+        orders.push_back(core::SortOrder(true, true));
+        break;
+      case substrait::SortField::SORT_DIRECTION_ASC_NULLS_LAST:
+        orders.push_back(core::SortOrder(true, false));
+        break;
+      case substrait::SortField::SORT_DIRECTION_DESC_NULLS_FIRST:
+        orders.push_back(core::SortOrder(false, true));
+        break;
+      case substrait::SortField::SORT_DIRECTION_DESC_NULLS_LAST:
+        orders.push_back(core::SortOrder(false, false));
+        break;
+      default:
+        throw std::runtime_error("unsupported sort direction");
+    }
+  }
+  core::PlanNodePtr node;
+  if (limit) {
+    node = input;
+    if (parallel_) {
+      node = Gather(std::make_shared<core::TopNNode>(
+          NextPlanNodeId(), keys, orders, *limit, /*isPartial=*/true, node));
+    }
+    node = std::make_shared<core::TopNNode>(
+        NextPlanNodeId(), keys, orders, *limit, /*isPartial=*/false, node);
+  } else if (parallel_ && options_.nativeOperators) {
+    auto sorted = std::make_shared<core::OrderByNode>(
+        NextPlanNodeId(), keys, orders, /*isPartial=*/true, input);
+    node = std::make_shared<core::LocalMergeNode>(
+        NextPlanNodeId(), keys, orders, std::vector<core::PlanNodePtr>{sorted});
+  } else {
+    node = std::make_shared<core::OrderByNode>(
+        NextPlanNodeId(), keys, orders, /*isPartial=*/false, Gather(input));
+  }
+  return ApplyEmit(s.common(), node);
 }
 
 core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
@@ -1194,6 +1410,13 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
     case substrait::Rel::kRead:
       return TranslateRead(r.read());
     case substrait::Rel::kFilter: {
+      const auto& in = r.filter().input();
+      if (options_.nativeOperators && in.has_read() &&
+          !in.read().common().has_emit()) {
+        return ApplyEmit(
+            r.filter().common(),
+            TranslateRead(in.read(), &r.filter().condition()));
+      }
       auto input = TranslateRel(r.filter().input());
       core::PlanNodePtr node = std::make_shared<core::FilterNode>(
           NextPlanNodeId(),
@@ -1225,43 +1448,10 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
       return TranslateJoin(r.join());
     case substrait::Rel::kCross:
       return TranslateCross(r.cross());
-    case substrait::Rel::kSort: {
-      const auto& s = r.sort();
-      auto input = Gather(TranslateRel(s.input()));
-      auto inType = input->outputType();
-      std::vector<core::FieldAccessTypedExprPtr> keys;
-      std::vector<core::SortOrder> orders;
-      for (const auto& sf : s.sorts()) {
-        auto e = TranslateExpr(sf.expr(), inType);
-        auto fa = std::dynamic_pointer_cast<const core::FieldAccessTypedExpr>(e);
-        if (!fa) {
-          throw std::runtime_error("sort key must be a field reference");
-        }
-        keys.push_back(fa);
-        switch (sf.direction()) {
-          case substrait::SortField::SORT_DIRECTION_ASC_NULLS_FIRST:
-            orders.push_back(core::SortOrder(true, true));
-            break;
-          case substrait::SortField::SORT_DIRECTION_ASC_NULLS_LAST:
-            orders.push_back(core::SortOrder(true, false));
-            break;
-          case substrait::SortField::SORT_DIRECTION_DESC_NULLS_FIRST:
-            orders.push_back(core::SortOrder(false, true));
-            break;
-          case substrait::SortField::SORT_DIRECTION_DESC_NULLS_LAST:
-            orders.push_back(core::SortOrder(false, false));
-            break;
-          default:
-            throw std::runtime_error("unsupported sort direction");
-        }
-      }
-      core::PlanNodePtr node = std::make_shared<core::OrderByNode>(
-          NextPlanNodeId(), keys, orders, /*isPartial=*/false, input);
-      return ApplyEmit(s.common(), node);
-    }
+    case substrait::Rel::kSort:
+      return TranslateSort(r.sort(), std::nullopt);
     case substrait::Rel::kFetch: {
       const auto& f = r.fetch();
-      auto input = Gather(TranslateRel(f.input()));
       // substrait-java >= 0.97 sends the *_expr forms; older plans the plain
       // fields. An unset count means "all rows", an unset offset 0.
       constexpr int64_t kAll = std::numeric_limits<int64_t>::max();
@@ -1275,6 +1465,19 @@ core::PlanNodePtr SubstraitToVelox::TranslateRel(const substrait::Rel& r) {
                  f.count() >= 0) {
         count = f.count();
       }
+      const bool topN = options_.nativeOperators && f.input().has_sort() &&
+          offset < std::numeric_limits<int32_t>::max() &&
+          count < std::numeric_limits<int32_t>::max() - offset &&
+          offset + count > 0;
+      if (topN) {
+        auto top = TranslateSort(f.input().sort(), offset + count);
+        if (offset == 0) return ApplyEmit(f.common(), top);
+        return ApplyEmit(
+            f.common(),
+            std::make_shared<core::LimitNode>(
+                NextPlanNodeId(), offset, count, /*isPartial=*/false, top));
+      }
+      auto input = Gather(TranslateRel(f.input()));
       core::PlanNodePtr node = std::make_shared<core::LimitNode>(
           NextPlanNodeId(), offset, count, /*isPartial=*/false, input);
       return ApplyEmit(f.common(), node);

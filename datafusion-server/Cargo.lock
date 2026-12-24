@@ -1402,6 +1402,7 @@ dependencies = [
  "datafusion-substrait",
  "futures",
  "prost",
+ "serde_json",
  "tokio",
  "tonic",
 ]

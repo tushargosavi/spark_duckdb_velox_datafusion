@@ -23,3 +23,6 @@ bench/data/
 datafusion-server/target/
 velox-server/build/
 zig-server/build/
+
+# Exported plans and replay results (bench/plan_bench.py)
+bench/out/

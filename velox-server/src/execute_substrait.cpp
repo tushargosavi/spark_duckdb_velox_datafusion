@@ -118,10 +118,36 @@ std::vector<RowVectorPtr> runAndMaterialize(
   return std::move(state->out);
 }
 
+void fillReport(
+    const core::PlanNode& root, const exec::TaskStats& stats,
+    ExecutionReport& report) {
+  report.operators.clear();
+  for (const auto& pipeline : stats.pipelineStats) {
+    for (const auto& op : pipeline.operatorStats) {
+      OperatorReport r;
+      r.planNodeId = op.planNodeId;
+      r.type = op.operatorType;
+      for (const auto* t : {&op.addInputTiming, &op.getOutputTiming,
+                            &op.finishTiming, &op.isBlockedTiming}) {
+        r.cpuNanos += t->cpuNanos;
+        r.wallNanos += t->wallNanos;
+      }
+      r.cpuNanos += op.backgroundTiming.cpuNanos;
+      r.wallNanos += op.backgroundTiming.wallNanos;
+      r.inputRows = op.inputPositions;
+      r.outputRows = op.outputPositions;
+      r.peakMemoryBytes = op.memoryStats.peakTotalMemoryReservation;
+      report.operators.push_back(std::move(r));
+    }
+  }
+  report.plan = exec::printPlanWithStats(root, stats, true);
+}
+
 }  // namespace
 
 arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
-    std::string_view plan_bytes) {
+    std::string_view plan_bytes, const TranslateOptions& options,
+    ExecutionReport* report) {
   try {
     substrait::Plan plan;
     if (!plan.ParseFromArray(plan_bytes.data(),
@@ -133,7 +159,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
     // Declared before the translation result: shared-scan vectors are
     // allocated from this pool and must be destroyed (with the plan) first.
     auto pool = memory::memoryManager()->addLeafPool();
-    SubstraitToVelox translator(parallel);
+    SubstraitToVelox translator(parallel, options);
     auto translated = translator.Translate(plan);
 
     static std::atomic<int64_t> taskSeq{0};
@@ -212,14 +238,14 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
           }
         }
         if (!shared.empty()) {
-          SubstraitToVelox sharedTranslator(true);
+          SubstraitToVelox sharedTranslator(true, options);
           sharedTranslator.SetSharedScans(std::move(shared), maxDrivers());
           translated = sharedTranslator.Translate(plan);
         }
       } catch (const std::exception& e) {
         std::cerr << "shared-scan pass failed, falling back: " << e.what()
                   << std::endl;
-        SubstraitToVelox fallback(parallel);
+        SubstraitToVelox fallback(parallel, options);
         translated = fallback.Translate(plan);
       }
     }
@@ -250,7 +276,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
     if (!parallel) {
       auto task = exec::Task::create(
           "offload-" + std::to_string(taskSeq++),
-          core::PlanFragment{translated.root}, 0, core::QueryCtx::create(),
+          core::PlanFragment{translated.root}, 0,
+          core::QueryCtx::create(nullptr, core::QueryConfig(options.queryConfig)),
           exec::Task::ExecutionMode::kSerial);
       for (auto& scan : translated.scans) {
         for (auto& split : scan.splits) {
@@ -261,6 +288,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
       while (auto rowVector = task->next()) {
         ARROW_RETURN_NOT_OK(collect(rowVector));
       }
+      if (report) fillReport(*translated.root, task->taskStats(), *report);
       if (std::getenv("OFFLOAD_STATS")) {
         std::cerr << exec::printPlanWithStats(
                          *translated.root, task->taskStats(), true)
@@ -288,7 +316,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
       auto task = exec::Task::create(
           "offload-" + std::to_string(taskSeq++),
           core::PlanFragment{translated.root}, 0,
-          core::QueryCtx::create(driverExecutor()),
+          core::QueryCtx::create(
+              driverExecutor(), core::QueryConfig(options.queryConfig)),
           exec::Task::ExecutionMode::kParallel, consumer);
       for (auto& scan : translated.scans) {
         for (auto& split : scan.splits) {
@@ -304,6 +333,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> ExecuteSubstrait(
       if (consumerError) {
         std::rethrow_exception(consumerError);
       }
+      if (report) fillReport(*translated.root, task->taskStats(), *report);
       if (std::getenv("OFFLOAD_STATS")) {
         std::cerr << exec::printPlanWithStats(
                          *translated.root, task->taskStats(), true)
